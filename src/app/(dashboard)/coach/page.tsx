@@ -8,6 +8,7 @@ import { StatusBadge } from "@/components/shared/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { RestrictionInfo } from "@/components/ui/feature-lock-info";
+import { CoachTrialSquadSection } from "@/components/trial-squad/coach-trial-squad-section";
 import { Users, CalendarCheck, Trophy, Award, ArrowRight, Shield } from "lucide-react";
 
 interface CoachStats {
@@ -231,6 +232,9 @@ export default function CoachDashboardPage() {
             </CardContent>
           </Card>
         </div>
+
+        {/* Trial Squad Section */}
+        <CoachTrialSquadSection assignedSport={stats?.assignedSport} />
       </div>
     </DashboardShell>
   );

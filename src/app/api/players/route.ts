@@ -12,6 +12,13 @@ export async function GET(req: Request) {
     const session = await requireAuth(req);
     await connectToDatabase();
 
+    // Strict player privacy: Players cannot list academy rosters or view other players' rows
+    if (session.role === "PLAYER") {
+      throw new ForbiddenError(
+        "Access denied: Players cannot browse academy player rosters."
+      );
+    }
+
     const academyId = session.academyId;
     if (!academyId) {
       return NextResponse.json({ success: true, items: [], pagination: { totalCount: 0 } });

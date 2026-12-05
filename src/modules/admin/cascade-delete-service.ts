@@ -14,6 +14,7 @@ import {
   Complaint,
   AuditLog,
   OtpChallenge,
+  TrialSquad,
 } from "@/models";
 import { verifyPassword } from "@/lib/auth/password";
 import { NotFoundError, BadRequestError, ForbiddenError } from "@/lib/errors";
@@ -270,6 +271,7 @@ export async function executeAcademyCascadeDelete(
   // Delete competition records exclusively owned by this academy
   const deletedParticipants = await MatchParticipant.deleteMany({ academyId: academyObjectId });
   const deletedMatches = await Match.deleteMany({ academyId: academyObjectId });
+  await TrialSquad.deleteMany({ academyId: academyObjectId });
 
   // Delete attendance and training sessions
   const deletedAttendances = await Attendance.deleteMany({ academyId: academyObjectId });
@@ -591,6 +593,8 @@ export async function executeUserCascadeDelete(
     const delSess = await PracticeSession.deleteMany({ coachId: coachDoc._id });
     sessionsDeleted += delSess.deletedCount || 0;
 
+    await TrialSquad.deleteMany({ coachId: coachDoc._id, status: "DRAFT" });
+
     const delCoach = await Coach.deleteOne({ _id: coachDoc._id });
     coachProfilesDeleted = delCoach.deletedCount || 0;
   }
@@ -606,6 +610,11 @@ export async function executeUserCascadeDelete(
 
     const delAtt = await Attendance.deleteMany({ playerId: playerDoc._id });
     attendancesDeleted += delAtt.deletedCount || 0;
+
+    await TrialSquad.updateMany(
+      { "selectedPlayers.playerId": playerDoc._id, status: "DRAFT" },
+      { $pull: { selectedPlayers: { playerId: playerDoc._id } } }
+    );
 
     const delPlayer = await Player.deleteOne({ _id: playerDoc._id });
     playerProfilesDeleted = delPlayer.deletedCount || 0;
@@ -831,6 +840,7 @@ export async function executeCoachCascadeDelete(
   // Cascade delete sessions and attendance
   const delAtt = await Attendance.deleteMany({ coachId: coach._id });
   const delSess = await PracticeSession.deleteMany({ coachId: coach._id });
+  await TrialSquad.deleteMany({ coachId: coach._id, status: "DRAFT" });
 
   // Delete coach record
   const delCoach = await Coach.deleteOne({ _id: coach._id });
@@ -1010,6 +1020,11 @@ export async function executePlayerCascadeDelete(
 
   // 2. Delete attendance records
   const delAtt = await Attendance.deleteMany({ playerId: player._id });
+
+  await TrialSquad.updateMany(
+    { "selectedPlayers.playerId": player._id, status: "DRAFT" },
+    { $pull: { selectedPlayers: { playerId: player._id } } }
+  );
 
   // 3. Delete Player document
   const delPlayer = await Player.deleteOne({ _id: player._id });

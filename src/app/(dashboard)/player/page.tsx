@@ -6,6 +6,7 @@ import { MetricCard } from "@/components/shared/metric-card";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { RestrictionInfo } from "@/components/ui/feature-lock-info";
+import { PlayerTrialResultSection } from "@/components/trial-squad/player-trial-result-section";
 import { User, Award, CalendarCheck, Trophy, CheckCircle, Clock } from "lucide-react";
 import { IEligibilityCalculation } from "@/types";
 import { toast } from "sonner";
@@ -252,6 +253,9 @@ export default function PlayerDashboardPage() {
             )}
           </CardContent>
         </Card>
+
+        {/* Private Trial Result Section */}
+        <PlayerTrialResultSection />
       </div>
     </DashboardShell>
   );

@@ -261,3 +261,54 @@ export const matchSchema = matchCreateSchema;
 export const sessionSchema = sessionCreateSchema;
 export const batchAttendanceSchema = attendanceBatchSchema;
 export const attendanceItemSchema = attendanceRecordItemSchema;
+
+export const trialSquadDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Trial date must be in format YYYY-MM-DD")
+  .refine((val) => {
+    const d = new Date(`${val}T00:00:00.000Z`);
+    return !isNaN(d.getTime()) && d.toISOString().startsWith(val);
+  }, "Trial date is not a valid calendar date");
+
+export const trialSquadCreateSchema = z.object({
+  sport: z.string().min(2, "Sport is required").max(60).optional(),
+  trialDate: trialSquadDateSchema,
+  title: z.string().max(120).optional(),
+  playerIds: z
+    .array(z.string().min(1))
+    .max(5, "A trial squad can contain a maximum of 5 players")
+    .optional(),
+});
+
+export const trialSquadUpdateSchema = z
+  .object({
+    action: z.enum(["SET", "ADD", "REMOVE", "REPLACE", "AUTO_SELECT"]).default("SET"),
+    title: z.string().max(120).optional(),
+    playerIds: z
+      .array(z.string().min(1))
+      .max(5, "A trial squad can contain a maximum of 5 players")
+      .optional(),
+    playerId: z.string().min(1).optional(),
+    replacePlayerId: z.string().min(1).optional(),
+    expectedVersion: z.number().int().min(0).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.action === "SET" && data.playerIds === undefined && data.title === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provide playerIds or title to update the draft trial squad",
+      });
+    }
+    if ((data.action === "ADD" || data.action === "REMOVE") && !data.playerId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `playerId is required for ${data.action} action`,
+      });
+    }
+    if (data.action === "REPLACE" && (!data.playerId || !data.replacePlayerId)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Both replacePlayerId and playerId are required for REPLACE action",
+      });
+    }
+  });

@@ -299,3 +299,52 @@ export interface IAnnouncement {
   createdAt: string;
   updatedAt: string;
 }
+
+export type TrialSquadStatus = 'DRAFT' | 'LOCKED';
+
+export interface ITrialSquadPlayerSnapshot {
+  playerId: string;
+  playerCode: string;
+  playerName: string;
+  position: string;
+  attendancePercentage: number;
+  matchesPlayed: number;
+  averageScore: number | null;
+  hasRecordedScore: boolean;
+  rank: number;
+  selectedManually: boolean;
+  selectedAt: string;
+}
+
+export interface ITrialSquad {
+  id: string;
+  academyId: string;
+  coachId: string;
+  sport: string;
+  trialDate: string;
+  title?: string;
+  status: TrialSquadStatus;
+  requiredCount: number;
+  actualCount: number;
+  isShort: boolean;
+  shortageReason?: string;
+  selectedPlayers: ITrialSquadPlayerSnapshot[];
+  lockedAt?: string | null;
+  lockedBy?: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IPlayerTrialResult {
+  squadId: string;
+  title?: string;
+  sport: string;
+  trialDate: string;
+  squadStatus: TrialSquadStatus;
+  result: 'IN' | 'OUT';
+  playerAverageScore: number | null;
+  hasRecordedScore: boolean;
+  eligibilityStatus: EligibilityStatus;
+  lockedAt?: string | null;
+}

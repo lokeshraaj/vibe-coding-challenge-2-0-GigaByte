@@ -62,7 +62,9 @@ GLOBAL PLATFORM (Super Admin)
 | Create & Lock Practice Sessions | ❌ | ❌ | ✅ (Own squad) | ❌ | ❌ |
 | Field Match & Record Scores | ❌ | ❌ | ✅ (Own squad) | ❌ | ❌ |
 | Scout Talent Radar (READY Players) | ✅ | ✅ | ✅ | ✅ (Assigned coach) | ❌ |
-| View Personal Attendance & Stats | ❌ | ❌ | ❌ | ❌ | ✅ (Self only) |
+| Create / Edit / Lock Trial Squads | ❌ | ❌ | ✅ (Own sport/squad) | ❌ | ❌ |
+| View Scout Trial Squads (READY Only) | ✅ | ✅ | ❌ | ✅ (Assigned coach) | ❌ |
+| View Personal Attendance, Stats & Trial Result | ❌ | ❌ | ❌ | ❌ | ✅ (Self only) |
 
 ---
 
@@ -79,6 +81,31 @@ $$\text{Status} = \begin{cases} \mathbf{READY} & \text{if Attendance \%} \ge 75 
 - $75\%$ Attendance $+ 2$ Matches $\implies$ `READY` (Trial Ready!).
 - $90\%$ Attendance $+ 1$ Match $\implies$ `NOT_READY` (Reason: Needs at least 2 match appearances).
 - $100\%$ Attendance $+ 2$ Matches $\implies$ `READY` (Trial Ready!).
+
+---
+
+## 5.1 Trial Squad Selection & Locking Engine
+
+Athlix extends the Ready engine with a **Trial Squad** module (`src/models/TrialSquad.ts`, `src/modules/trial-squad/`) enabling coaches to generate, review, edit, and permanently lock match-ready squads of up to **5 players** for a specific sport and trial date.
+
+### Key Trial Squad Rules
+- **Authoritative Ready Gating**: Reuses `calculatePlayerEligibilityFromDb()`. Only athletes with `status === "READY"` ($\ge 75\%$ closed-session attendance AND $\ge 2$ matches) may enter a Trial Squad; match scores never alter Ready status.
+- **Sport-Specific Average Ranking**: Ranks eligible Ready candidates deterministically by their **single-sport average match score** descending. Missing/null scores are never coerced to zero and always rank after recorded numeric scores (including genuine `0` averages), with deterministic tie-breakers (attendance %, matches played, `playerCode`, `playerId`).
+- **Short Squad Handling**: When fewer than 5 Ready players are available, selects all available Ready athletes (`actualCount < 5`, `isShort: true`), flags `"Squad Short – Only X of 5 Ready players available."`, and never fills empty slots with `NOT_READY` players.
+- **One Squad Per Player Per Date**: Enforced at both the service layer and MongoDB schema level via a partial unique index `{ trialDate: 1, "selectedPlayers.playerId": 1 }` (regardless of sport), safely rejecting concurrent duplicate assignments with HTTP `409`.
+- **Draft & Locked Lifecycle**: Coaches can add, remove, or replace eligible players while `DRAFT`. Locking (`POST /api/trial-squad/[id]/lock`) re-verifies eligibility and enforces permanent backend immutability (`403` on any further modification).
+- **Strict Role Privacy**:
+  - **Coaches** view candidates, rankings, selected/unselected Ready players, and manage their own sport's squads (`/coach`).
+  - **Scouts** see authorized `READY`-only squads and player averages without any `NOT_READY` exposure (`/scout`).
+  - **Players** see strictly their own `IN` / `OUT` result and personal sport average via `/api/trial-squad/my-result` (`/player`); attempting to query other players' results or `/api/players` is rejected (`403`).
+
+### Trial Squad API Endpoints
+- `GET /api/trial-squad` / `POST /api/trial-squad` — List squads or auto-generate a Top-5 squad for a sport and date.
+- `GET /api/trial-squad/candidates` — Ranked Trial Ready candidate pool and date availability for coaches.
+- `GET /api/trial-squad/[id]` / `PATCH` / `PUT` — View squad or update a `DRAFT` squad (`SET`, `ADD`, `REMOVE`, `REPLACE`, `AUTO_SELECT`).
+- `POST /api/trial-squad/[id]/lock` — Atomically lock a `DRAFT` squad after verifying eligibility.
+- `GET /api/trial-squad/my-result` — Player-private `IN`/`OUT` status and own average score.
+- `GET /api/trial-squad/scout` — Scout-authorized `READY`-only Trial Squad view.
 
 ---
 
@@ -132,8 +159,8 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 ## 7. Automated Test Suite
 
 Athlix includes comprehensive automated testing:
-- **Unit Tests**: Eligibility calculation formulas, edge cases (zero sessions, boundary conditions), JWT verification, and tampering protection.
-- **Integration Tests**: Business rules invariants, session completeness validation, and absent player rejection from match sheets.
+- **Unit Tests**: Eligibility calculation formulas, edge cases (zero sessions, boundary conditions), Trial Squad single-sport ranking & missing-score handling, JWT verification, and tampering protection.
+- **Integration Tests**: Business rules invariants, session completeness validation, absent player rejection from match sheets, Trial Squad RBAC / locking / cross-sport date uniqueness / concurrency handling, and player privacy enforcement.
 - **End-to-End Tests**: Complete 15-step simulation from Academy registration to coach assignment, session locking, match scorekeeping, scout discovery, and player self-service access.
 
 Run all tests:

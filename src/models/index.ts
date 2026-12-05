@@ -19,3 +19,4 @@ export * from "./SystemProvisioning";
 export * from "./Complaint";
 export * from "./PlatformSetting";
 export * from "./Announcement";
+export * from "./TrialSquad";

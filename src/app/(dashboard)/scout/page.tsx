@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { RestrictionInfo } from "@/components/ui/feature-lock-info";
+import { ScoutTrialSquadSection } from "@/components/trial-squad/scout-trial-squad-section";
 import { Search, Award, ShieldCheck, UserCheck, Shield } from "lucide-react";
 import { IEligibilityCalculation } from "@/types";
 import { toast } from "sonner";
@@ -231,6 +232,11 @@ export default function ScoutDashboardPage() {
               </p>
             </Card>
           )}
+        </div>
+
+        {/* Scout Trial Squads View */}
+        <div className="pt-4 border-t border-[#DCE1E3]">
+          <ScoutTrialSquadSection assignedSport={assignedCoach?.sport} />
         </div>
       </div>
     </DashboardShell>
