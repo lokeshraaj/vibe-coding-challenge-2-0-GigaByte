@@ -5,11 +5,12 @@ import { User, Coach, Scout, Player, Academy, PasswordResetChallenge, AuditLog }
 import { generateSecureOtp, hashOtp, verifyOtp, maskEmail } from "@/lib/auth/otp";
 import { sendPasswordResetOtpEmail } from "@/lib/email/brevo";
 import { hashPassword } from "@/lib/auth/password";
+import { getRuntimeAuthSecret } from "@/lib/auth/jwt";
 import { UnauthorizedError, ValidationError, NotFoundError } from "@/lib/errors";
 
-const RESET_SECRET = new TextEncoder().encode(
-  process.env.AUTH_SECRET || "athlix-password-reset-secret-2026-key"
-);
+function getResetSecret(): Uint8Array {
+  return new TextEncoder().encode(process.env.AUTH_SECRET || getRuntimeAuthSecret());
+}
 
 export interface PasswordResetTokenPayload {
   userId: string;
@@ -22,12 +23,12 @@ export async function signResetToken(payload: PasswordResetTokenPayload): Promis
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime("10m")
-    .sign(RESET_SECRET);
+    .sign(getResetSecret());
 }
 
 export async function verifyResetToken(token: string): Promise<PasswordResetTokenPayload> {
   try {
-    const { payload } = await jwtVerify(token, RESET_SECRET);
+    const { payload } = await jwtVerify(token, getResetSecret());
     return payload as unknown as PasswordResetTokenPayload;
   } catch {
     throw new UnauthorizedError("Password reset session has expired or is invalid. Please restart the reset process.");

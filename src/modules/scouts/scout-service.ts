@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import mongoose from "mongoose";
 import { Scout, Coach, User, Academy } from "@/models";
 import { hashPassword } from "@/lib/auth/password";
@@ -47,7 +48,8 @@ export async function createScout(input: CreateScoutInput) {
     sport: coach.sport,
   });
 
-  const defaultPassword = input.password || "ScoutAthlix2026!";
+  // Pending invitations never rely on a static shared password
+  const defaultPassword = input.password || crypto.randomBytes(24).toString("hex");
   const hashedPassword = await hashPassword(defaultPassword);
 
   const userId = new mongoose.Types.ObjectId();

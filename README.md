@@ -130,23 +130,23 @@ cp .env.example .env.local
 Ensure `MONGODB_URI` points to your MongoDB instance:
 ```env
 MONGODB_URI=mongodb+srv://<username>:<password>@cluster0.example.mongodb.net/athlix?retryWrites=true&w=majority
-JWT_SECRET=athlix_super_secure_production_ready_jwt_secret_key_2026_xyz987654321
+AUTH_SECRET=<your-32-plus-char-random-auth-secret>
+JWT_SECRET=<your-32-plus-char-random-jwt-secret>
 NEXT_PUBLIC_APP_URL=http://localhost:3000
 ```
 
 ### 3. Seed Development Database
-Populates the database with realistic test tenants, coaches, scouts, closed sessions, and matches:
+Configure `SEED_ADMIN_PASSWORD` and `SEED_DEFAULT_PASSWORD` in `.env.local`, then run:
 ```bash
 npm run seed
 ```
-
-#### Pre-Configured Seed Accounts:
-- **Platform Super Admin**: `superadmin@athlix.com` / `AthlixAdmin2026!`
-- **Academy Owner (Apex Academy)**: `owner@apex.com` / `ApexOwner2026!`
-- **Head Coach (Football)**: `coach.marcus@apex.com` / `CoachMarcus2026!`
-- **Assigned Scout (Football)**: `scout.elena@apex.com` / `ScoutElena2026!`
-- **Player (Trial Ready Athlete)**: `player.leo@apex.com` / `PlayerLeo2026!`
-- **Independent Academy B Owner**: `owner@vanguard.com` / `VanguardOwner2026!`
+This populates the database with development tenants, coaches, scouts, closed sessions, and matches:
+- **Platform Super Admin**: `superadmin@athlix.com`
+- **Academy Owner (Apex Academy)**: `owner@apex.com`
+- **Head Coach (Football)**: `coach.marcus@apex.com`
+- **Assigned Scout (Football)**: `scout.elena@apex.com`
+- **Player (Trial Ready Athlete)**: `player.leo@apex.com`
+- **Independent Academy B Owner**: `owner@vanguard.com`
 
 ### 4. Run Development Server
 ```bash

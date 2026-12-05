@@ -328,16 +328,16 @@ describe("ATHLIX Google Sign-In with Firebase Authentication Suite", () => {
       const userId = mockObjectId("65000000000000000000000a");
 
       vi.mocked(firebaseAdmin.verifyFirebaseIdToken).mockResolvedValueOnce({
-        email: "ayushkumar2005hmhs@gmail.com",
+        email: "admin@example.com",
         email_verified: true,
-        name: "Ayush Kumar (Super Admin)",
-        uid: "fb_super_admin_ayush",
+        name: "Platform Admin",
+        uid: "fb_super_admin_demo",
       } as any);
 
       vi.mocked(User.findOne).mockResolvedValueOnce({
         _id: userId,
-        email: "ayushkumar2005hmhs@gmail.com",
-        name: "Ayush Kumar",
+        email: "admin@example.com",
+        name: "Platform Admin",
         role: "SUPER_ADMIN",
         status: "ACTIVE",
         academyId: null,

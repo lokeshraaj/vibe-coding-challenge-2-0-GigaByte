@@ -10,7 +10,7 @@ describe("Initial Super Admin Security & Provisioning Invariants", () => {
       const existingRecord = {
         identifier: "initial_super_admin",
         status: "COMPLETED",
-        email: "ayushkumar2005hmhs@gmail.com",
+        email: "admin@example.com",
         completedAt: new Date("2026-11-04T22:00:00Z"),
       };
 
@@ -41,7 +41,7 @@ describe("Initial Super Admin Security & Provisioning Invariants", () => {
 
       expect(() => validateEnv("", "pass123")).toThrow();
       expect(() => validateEnv("admin@athlix.com", "")).toThrow();
-      expect(validateEnv("ayushkumar2005hmhs@gmail.com", "AthlixAdmin2026!")).toBe(true);
+      expect(validateEnv("admin@example.com", "StrongExamplePass123!")).toBe(true);
     });
   });
 
@@ -79,7 +79,7 @@ describe("Initial Super Admin Security & Provisioning Invariants", () => {
         };
       };
 
-      const adminEmail = "ayushkumar2005hmhs@gmail.com";
+      const adminEmail = "admin@example.com";
 
       // 1. Google sign-in with admin email before provisioning -> REJECTED
       const unprovisionedAttempt = handleGoogleSignIn(adminEmail, null, adminEmail);

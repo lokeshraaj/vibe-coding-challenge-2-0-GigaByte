@@ -17,6 +17,7 @@ export async function loginUser(input: LoginInput): Promise<{
 }> {
   const rawIdentifier = (input.identifier || input.email || "").trim();
   let user = null;
+  let matchedPlayerDoc: { _id: any; sport: string } | null = null;
 
   if (rawIdentifier.includes("@")) {
     // Email-based authentication (Platform Admin, Super Admin, Academy Owner, or Coach/Player using direct email)
@@ -63,6 +64,7 @@ export async function loginUser(input: LoginInput): Promise<{
       });
 
       if (player && player.userId) {
+        matchedPlayerDoc = { _id: player._id, sport: player.sport };
         user = await User.findOne({ _id: player.userId, academyId: academy._id }).select("+passwordHash");
       } else {
         // 3. Check if ATHLIX Scout ID scoped strictly to this academyId
@@ -141,11 +143,16 @@ export async function loginUser(input: LoginInput): Promise<{
       }
     }
   } else if (user.role === "PLAYER") {
-    const playerDoc = await Player.findOne({ userId: user._id });
-    if (playerDoc) {
-      sport = playerDoc.sport;
-      if (!playerId) {
-        playerId = playerDoc._id.toString();
+    if (matchedPlayerDoc) {
+      playerId = matchedPlayerDoc._id.toString();
+      sport = matchedPlayerDoc.sport;
+    } else {
+      const playerDoc = await Player.findOne({ userId: user._id });
+      if (playerDoc) {
+        sport = playerDoc.sport;
+        if (!playerId) {
+          playerId = playerDoc._id.toString();
+        }
       }
     }
   }

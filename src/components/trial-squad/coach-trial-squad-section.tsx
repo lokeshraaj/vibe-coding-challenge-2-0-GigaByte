@@ -211,6 +211,23 @@ export function CoachTrialSquadSection({ assignedSport }: CoachTrialSquadSection
 
   const draftSelectedSet = useMemo(() => new Set(draftPlayerIds), [draftPlayerIds]);
 
+  const autoSelectedSet = useMemo(
+    () =>
+      new Set((activeSquad?.autoSelectedPlayers || []).map((p) => p.playerId)),
+    [activeSquad]
+  );
+
+  const isDraftOrSavedModified = useMemo(() => {
+    if (!activeSquad) return false;
+    if (activeSquad.status === "LOCKED") {
+      return Boolean(activeSquad.isManuallyModified);
+    }
+    const autoList = activeSquad.autoSelectedPlayers || [];
+    if (autoList.length === 0) return Boolean(activeSquad.isManuallyModified);
+    if (draftPlayerIds.length !== autoList.length) return true;
+    return !autoList.every((p) => draftSelectedSet.has(p.playerId));
+  }, [activeSquad, draftPlayerIds.length, draftSelectedSet]);
+
   const candidateMap = useMemo(
     () => new Map(candidates.map((c) => [c.playerId, c])),
     [candidates]
@@ -239,9 +256,13 @@ export function CoachTrialSquadSection({ assignedSport }: CoachTrialSquadSection
           cand !== undefined ? cand.hasRecordedScore : Boolean(snap?.hasRecordedScore),
         rank: cand?.rank ?? snap?.rank ?? idx + 1,
         squadSlot: idx + 1,
+        wasAutoSelected:
+          autoSelectedSet.size > 0
+            ? autoSelectedSet.has(id)
+            : !Boolean(snap?.selectedManually),
       };
     });
-  }, [activeSquad, draftPlayerIds, candidateMap]);
+  }, [activeSquad, draftPlayerIds, candidateMap, autoSelectedSet]);
 
   const unselectedCandidates = useMemo(
     () => candidates.filter((c) => !draftSelectedSet.has(c.playerId)),
@@ -371,9 +392,9 @@ export function CoachTrialSquadSection({ assignedSport }: CoachTrialSquadSection
               <FeatureLockInfo
                 category="PREREQUISITE"
                 title="Trial Squad Rules"
-                reason="Only Trial Ready players (>= 75% closed-session attendance and >= 2 matches) may be selected, ranked by average match score in the chosen sport. A player may join only one squad per date."
+                reason="Only Trial Ready players (>= 75% overall attendance and >= 2 matches) qualify, ranked by sport average. Absence on the trial date does NOT disqualify a Ready player, and an athlete may join only one sport squad per date."
                 whoCanChange="Assigned Squad Coach (while DRAFT)"
-                suggestedAction="Generate a squad for a trial date, review/replace players in Draft mode, then Lock to finalize."
+                suggestedAction="Generate an initial top-5 squad, optionally edit in Draft mode (manual edits stay preserved), then Lock to finalize."
                 size="xs"
               />
             </div>
@@ -504,6 +525,11 @@ export function CoachTrialSquadSection({ assignedSport }: CoachTrialSquadSection
                   >
                     {draftPlayerIds.length} / {activeSquad.requiredCount} Selected
                   </Badge>
+                  <Badge variant={isDraftOrSavedModified ? "warning" : "outline"} className="bg-white">
+                    {isDraftOrSavedModified
+                      ? "Manually Modified Squad"
+                      : "Initial Auto-Selection"}
+                  </Badge>
                 </div>
 
                 {activeSquad.status === "LOCKED" && activeSquad.lockedAt && (
@@ -599,6 +625,48 @@ export function CoachTrialSquadSection({ assignedSport }: CoachTrialSquadSection
               </div>
             )}
 
+            {/* Initial Auto-Selection vs Current Selection Comparison */}
+            {activeSquad.autoSelectedPlayers && activeSquad.autoSelectedPlayers.length > 0 && (
+              <div className="p-3.5 rounded-xl bg-[#F4F3EE]/80 border border-[#DCE1E3] space-y-2">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#101820]">
+                    Initial Auto-Generated Top {activeSquad.autoSelectedPlayers.length} Reference
+                  </span>
+                  <span className="text-[11px] font-semibold text-[#8B969E]">
+                    {isDraftOrSavedModified
+                      ? "Manual edits applied — preserved across refresh until you click Reset / Auto-Rank Top 5"
+                      : "Matches initial automatic ranking"}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeSquad.autoSelectedPlayers.map((ap, i) => {
+                    const stillInCurrent = draftSelectedSet.has(ap.playerId);
+                    return (
+                      <span
+                        key={ap.playerId}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold border ${
+                          stillInCurrent
+                            ? "bg-white border-[#DCE1E3] text-[#101820]"
+                            : "bg-rose-50 border-rose-200 text-rose-800 line-through"
+                        }`}
+                      >
+                        <span className="font-mono text-[10px]">#{i + 1}</span>
+                        <span>{ap.playerName}</span>
+                        <span className="text-[10px] font-mono text-[#8B969E]">
+                          ({ap.hasRecordedScore && ap.averageScore !== null ? ap.averageScore : "No Score"})
+                        </span>
+                        {!stillInCurrent && (
+                          <span className="no-underline text-[9px] uppercase font-extrabold">
+                            Removed
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Replacement Mode Banner */}
             {replacingPlayerId && activeSquad.status === "DRAFT" && (
               <div className="p-3.5 rounded-xl bg-[#C6F432]/25 border border-[#101820] text-[#101820] text-xs font-bold flex items-center justify-between gap-3 flex-wrap">
@@ -685,9 +753,17 @@ export function CoachTrialSquadSection({ assignedSport }: CoachTrialSquadSection
                               )}
                             </td>
                             <td className="p-3.5">
-                              <Badge variant="neon" className="text-[10px]">
-                                Selected (#{p.squadSlot})
-                              </Badge>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <Badge variant="neon" className="text-[10px]">
+                                  Selected (#{p.squadSlot})
+                                </Badge>
+                                <Badge
+                                  variant={p.wasAutoSelected ? "outline" : "warning"}
+                                  className="text-[10px]"
+                                >
+                                  {p.wasAutoSelected ? "Auto-Pick" : "Manual Add"}
+                                </Badge>
+                              </div>
                             </td>
                             <td className="p-3.5 text-right">
                               {activeSquad.status === "DRAFT" ? (
@@ -837,6 +913,10 @@ export function CoachTrialSquadSection({ assignedSport }: CoachTrialSquadSection
                           ) : cand.assignedElsewhereOnDate ? (
                             <Badge variant="warning" className="text-[10px]">
                               In {cand.assignedSportOnDate} Squad on Date
+                            </Badge>
+                          ) : autoSelectedSet.has(cand.playerId) ? (
+                            <Badge variant="outline" className="text-[10px] border-rose-200 bg-rose-50 text-rose-800">
+                              Removed from Auto-Pick
                             </Badge>
                           ) : (
                             <Badge variant="outline" className="text-[10px] text-[#8B969E]">

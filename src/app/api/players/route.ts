@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/db/mongodb";
 import { requireAuth, resolveUserSport } from "@/lib/permissions/auth-guard";
 import { playerSchema } from "@/lib/validation/schemas";
-import { createPlayer, listPlayers } from "@/modules/players/player-service";
+import { createPlayer, listPlayers, listEnrollableAthletes } from "@/modules/players/player-service";
 import { getScoutTalentDirectory } from "@/modules/eligibility/eligibility-service";
 import { Scout } from "@/models";
 import { handleApiError, ForbiddenError } from "@/lib/errors";
@@ -25,11 +25,19 @@ export async function GET(req: Request) {
     }
 
     const { searchParams } = new URL(req.url);
+    const mode = searchParams.get("mode") || undefined;
     const search = searchParams.get("search") || undefined;
     const requestedSport = searchParams.get("sport") || undefined;
     const status = searchParams.get("status") || "ACTIVE";
     const page = parseInt(searchParams.get("page") || "1", 10);
     const limit = parseInt(searchParams.get("limit") || "20", 10);
+
+    // Allow Coach to list academy athletes eligible for multi-sport enrollment into coach's sport
+    if (mode === "enrollable" && session.role === "COACH") {
+      const coachSport = await resolveUserSport(session);
+      const athletes = await listEnrollableAthletes(academyId, coachSport || "");
+      return NextResponse.json({ success: true, athletes });
+    }
 
     let coachId = searchParams.get("coachId") || undefined;
     let effectiveSport = requestedSport;

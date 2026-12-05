@@ -224,23 +224,71 @@ export async function GET(req: Request) {
 
     // 5. PLAYER DASHBOARD
     if (role === "PLAYER") {
-      let playerId = session.playerId;
-      if (!playerId) {
-        const pDoc = await Player.findOne({ userId: session.userId, academyId });
-        if (pDoc) playerId = pDoc._id.toString();
+      let anchorPlayer = null;
+      if (session.playerId) {
+        anchorPlayer = await Player.findOne({ _id: session.playerId, academyId }).lean();
+      }
+      if (!anchorPlayer) {
+        anchorPlayer = await Player.findOne({ userId: session.userId, academyId }).lean();
       }
 
-      if (!playerId) {
+      if (!anchorPlayer) {
         return NextResponse.json({ success: false, error: "Player record not found" }, { status: 404 });
       }
 
-      const [player, eligibility, matches] = await Promise.all([
+      const profileConditions: Record<string, unknown>[] = [
+        { _id: anchorPlayer._id },
+        { userId: session.userId },
+      ];
+      if ((anchorPlayer as any).athleteGroupId) {
+        profileConditions.push({ athleteGroupId: (anchorPlayer as any).athleteGroupId });
+      }
+
+      const allProfiles = await Player.find({
+        academyId,
+        $or: profileConditions,
+      })
+        .sort({ createdAt: 1 })
+        .lean();
+
+      const seenIds = new Set<string>();
+      const sportProfiles = allProfiles
+        .filter((p) => {
+          const id = p._id.toString();
+          if (seenIds.has(id)) return false;
+          seenIds.add(id);
+          return true;
+        })
+        .map((p) => ({
+          id: p._id.toString(),
+          playerCode: p.playerCode,
+          sport: p.sport,
+          position: p.position,
+        }));
+
+      const { searchParams } = new URL(req.url);
+      const requestedPlayerId = searchParams.get("playerId");
+      if (requestedPlayerId && !seenIds.has(requestedPlayerId)) {
+        return NextResponse.json(
+          { success: false, error: "Unauthorized: Players can only access their own sport profiles." },
+          { status: 403 }
+        );
+      }
+
+      const playerId = requestedPlayerId || anchorPlayer._id.toString();
+
+      const [player, eligibility, matches, attendanceHistory] = await Promise.all([
         Player.findById(playerId).lean(),
         calculatePlayerEligibilityFromDb(academyId, playerId),
-        MatchParticipant.find({ playerId })
+        MatchParticipant.find({ academyId, playerId })
           .populate("matchId", "date opponentName sport scoreLabel result")
           .sort({ createdAt: -1 })
           .limit(10)
+          .lean(),
+        Attendance.find({ academyId, playerId })
+          .populate("sessionId", "date sport title status")
+          .sort({ createdAt: -1 })
+          .limit(20)
           .lean(),
       ]);
 
@@ -256,6 +304,7 @@ export async function GET(req: Request) {
             sport: player?.sport,
             position: player?.position,
           },
+          sportProfiles,
           eligibility,
           matches: matches.map((m) => {
             const matchDoc = m.matchId as unknown as {
@@ -272,6 +321,25 @@ export async function GET(req: Request) {
               score: m.score,
               scoreLabel: matchDoc?.scoreLabel,
               result: matchDoc?.result,
+            };
+          }),
+          attendanceHistory: attendanceHistory.map((a) => {
+            const sessDoc = a.sessionId as unknown as {
+              _id?: { toString(): string };
+              date?: Date;
+              sport?: string;
+              title?: string;
+              status?: string;
+            } | null;
+            return {
+              id: a._id.toString(),
+              sessionId: sessDoc?._id?.toString() || "",
+              date: sessDoc?.date ? new Date(sessDoc.date).toISOString() : "",
+              sessionTitle: sessDoc?.title || "Practice Session",
+              sport: sessDoc?.sport || player?.sport || "",
+              sessionStatus: sessDoc?.status || "CLOSED",
+              status: a.status,
+              notes: a.notes || "",
             };
           }),
         },

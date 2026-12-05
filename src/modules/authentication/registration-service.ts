@@ -4,7 +4,7 @@ import { Coach, Player, Scout, User, OtpChallenge, AuditLog, Academy } from "@/m
 import { generateSecureOtp, hashOtp, verifyOtp, maskEmail } from "@/lib/auth/otp";
 import { sendOtpEmail } from "@/lib/email/brevo";
 import { hashPassword } from "@/lib/auth/password";
-import { signSessionToken } from "@/lib/auth/jwt";
+import { signSessionToken, getRuntimeAuthSecret } from "@/lib/auth/jwt";
 import {
   UnauthorizedError,
   NotFoundError,
@@ -13,9 +13,9 @@ import {
   AppError,
 } from "@/lib/errors";
 
-const ACTIVATION_SECRET = new TextEncoder().encode(
-  process.env.AUTH_SECRET || "athlix-activation-temp-secret-2026-key"
-);
+function getActivationSecret(): Uint8Array {
+  return new TextEncoder().encode(process.env.AUTH_SECRET || getRuntimeAuthSecret());
+}
 
 export interface ActivationPayload {
   athlixId: string;
@@ -31,12 +31,12 @@ export async function signActivationToken(payload: ActivationPayload): Promise<s
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime("10m")
-    .sign(ACTIVATION_SECRET);
+    .sign(getActivationSecret());
 }
 
 export async function verifyActivationToken(token: string): Promise<ActivationPayload> {
   try {
-    const { payload } = await jwtVerify(token, ACTIVATION_SECRET);
+    const { payload } = await jwtVerify(token, getActivationSecret());
     return payload as unknown as ActivationPayload;
   } catch {
     throw new UnauthorizedError("Activation token has expired or is invalid. Please restart registration.");
@@ -413,21 +413,46 @@ export async function completeAccountActivation(params: {
       userIdToActivate = player.userId;
       userRecord = await User.findById(userIdToActivate);
     } else {
-      userIdToActivate = new mongoose.Types.ObjectId();
-      userRecord = await User.create({
-        _id: userIdToActivate,
+      const normalized = payload.email.toLowerCase().trim();
+      const existingEmailUser = await User.findOne({
+        email: normalized,
         academyId: player.academyId,
         role: "PLAYER",
-        name: player.name,
-        email: payload.email.toLowerCase().trim(),
-        playerId: player._id,
-        status: "ACTIVE",
-        passwordHash: hashedPassword,
       });
+      if (existingEmailUser) {
+        userRecord = existingEmailUser;
+        userIdToActivate = existingEmailUser._id as mongoose.Types.ObjectId;
+      } else {
+        userIdToActivate = new mongoose.Types.ObjectId();
+        userRecord = await User.create({
+          _id: userIdToActivate,
+          academyId: player.academyId,
+          role: "PLAYER",
+          name: player.name,
+          email: normalized,
+          playerId: player._id,
+          status: "ACTIVE",
+          passwordHash: hashedPassword,
+        });
+      }
       player.userId = userIdToActivate;
       await player.save();
     }
     academyId = player.academyId.toString();
+
+    // Activate any sibling multi-sport player profiles linked to this athlete
+    await Player.updateMany(
+      {
+        academyId: player.academyId,
+        $or: [
+          ...(userIdToActivate ? [{ userId: userIdToActivate }] : []),
+          ...(player.athleteGroupId ? [{ athleteGroupId: player.athleteGroupId }] : []),
+        ],
+      },
+      {
+        $set: { accountStatus: "ACTIVE", activatedAt: new Date() },
+      }
+    );
   }
 
   if (!userRecord) {

@@ -14,6 +14,7 @@ import { toast } from "sonner";
 interface PlayerItem {
   id: string;
   playerCode: string;
+  enrolledSports?: string[];
   name: string;
   age: number;
   gender: string;
@@ -29,6 +30,16 @@ interface PlayerItem {
   hasLoginAccount: boolean;
 }
 
+interface EnrollableAthlete {
+  id: string;
+  playerCode: string;
+  name: string;
+  dateOfBirth: string;
+  gender: string;
+  email: string;
+  enrolledSports: string[];
+}
+
 export default function CoachPlayersPage() {
   const [players, setPlayers] = useState<PlayerItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -38,6 +49,9 @@ export default function CoachPlayersPage() {
   const [resendingId, setResendingId] = useState<string | null>(null);
   const [assignedSport, setAssignedSport] = useState<string>("");
   const [isPhoneValid, setIsPhoneValid] = useState(true);
+  const [enrollMode, setEnrollMode] = useState<"NEW" | "EXISTING">("NEW");
+  const [enrollableAthletes, setEnrollableAthletes] = useState<EnrollableAthlete[]>([]);
+  const [selectedExistingPlayerId, setSelectedExistingPlayerId] = useState<string>("");
 
   const [formData, setFormData] = useState({
     name: "",
@@ -71,8 +85,21 @@ export default function CoachPlayersPage() {
     }
   };
 
+  const fetchEnrollableAthletes = async () => {
+    try {
+      const res = await fetch("/api/players?mode=enrollable");
+      if (res.ok) {
+        const data = await res.json();
+        setEnrollableAthletes(data.athletes || []);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
   useEffect(() => {
     fetchRoster();
+    fetchEnrollableAthletes();
     async function fetchMe() {
       try {
         const res = await fetch("/api/auth/me");
@@ -90,17 +117,47 @@ export default function CoachPlayersPage() {
     fetchMe();
   }, []);
 
+  const handleSelectExistingAthlete = (athleteId: string) => {
+    setSelectedExistingPlayerId(athleteId);
+    const chosen = enrollableAthletes.find((a) => a.id === athleteId);
+    if (chosen) {
+      setFormData((prev) => ({
+        ...prev,
+        name: chosen.name,
+        dateOfBirth: chosen.dateOfBirth,
+        gender: chosen.gender,
+        contact: {
+          ...prev.contact,
+          email: chosen.email || "",
+        },
+      }));
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (enrollMode === "EXISTING" && !selectedExistingPlayerId) {
+      toast.error("Please select an existing academy athlete to enroll in your sport");
+      return;
+    }
     setSubmitting(true);
     try {
+      const payload =
+        enrollMode === "EXISTING"
+          ? {
+              ...formData,
+              sport: assignedSport || formData.sport,
+              existingPlayerId: selectedExistingPlayerId,
+            }
+          : {
+              ...formData,
+              sport: assignedSport || formData.sport,
+            };
+
       const res = await fetch("/api/players", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...formData,
-          sport: assignedSport || formData.sport,
-        }),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
@@ -109,9 +166,11 @@ export default function CoachPlayersPage() {
       }
 
       toast.success(
-        `Athlete enrolled with ID: ${data.player.playerCode}! Informational email dispatched via Brevo.`
+        `Athlete enrolled in ${data.player.sport} with ID: ${data.player.playerCode}!`
       );
       setIsModalOpen(false);
+      setEnrollMode("NEW");
+      setSelectedExistingPlayerId("");
       setFormData({
         name: "",
         dateOfBirth: "2008-05-15",
@@ -128,6 +187,7 @@ export default function CoachPlayersPage() {
         },
       });
       fetchRoster();
+      fetchEnrollableAthletes();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Error creating player");
     } finally {
@@ -252,7 +312,14 @@ export default function CoachPlayersPage() {
                             <div className="text-[11px] text-[#8B969E]">{p.contact.email}</div>
                           )}
                         </td>
-                        <td className="p-4 font-semibold">{p.sport}</td>
+                        <td className="p-4 font-semibold">
+                          <div>{p.sport}</div>
+                          {p.enrolledSports && p.enrolledSports.length > 1 && (
+                            <div className="text-[10px] font-bold text-emerald-700 mt-0.5">
+                              Multi-Sport: {p.enrolledSports.join(", ")}
+                            </div>
+                          )}
+                        </td>
                         <td className="p-4">{p.position}</td>
                         <td className="p-4 text-[#8B969E]">
                           {p.age} yrs • {p.gender}
@@ -320,6 +387,55 @@ export default function CoachPlayersPage() {
               </div>
 
               <form onSubmit={handleCreate} className="p-6 space-y-4">
+                <div className="flex items-center gap-2 p-1 rounded-lg bg-[#F4F3EE] border border-[#DCE1E3]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEnrollMode("NEW");
+                      setSelectedExistingPlayerId("");
+                    }}
+                    className={`flex-1 py-1.5 rounded-md text-xs font-bold transition-colors ${
+                      enrollMode === "NEW"
+                        ? "bg-[#101820] text-[#C6F432]"
+                        : "text-[#101820] hover:bg-white/60"
+                    }`}
+                  >
+                    New Athlete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEnrollMode("EXISTING")}
+                    className={`flex-1 py-1.5 rounded-md text-xs font-bold transition-colors ${
+                      enrollMode === "EXISTING"
+                        ? "bg-[#101820] text-[#C6F432]"
+                        : "text-[#101820] hover:bg-white/60"
+                    }`}
+                  >
+                    Enroll Existing Athlete ({enrollableAthletes.length})
+                  </button>
+                </div>
+
+                {enrollMode === "EXISTING" && (
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-bold uppercase tracking-wider text-[#8B969E]">
+                      Select Existing Academy Athlete *
+                    </label>
+                    <select
+                      className="flex h-11 w-full rounded-md border border-[#DCE1E3] bg-white px-3 py-2 text-sm text-[#101820] focus-visible:outline-none focus-visible:border-[#101820]"
+                      value={selectedExistingPlayerId}
+                      onChange={(e) => handleSelectExistingAthlete(e.target.value)}
+                      required
+                    >
+                      <option value="">Choose an athlete from another sport...</option>
+                      {enrollableAthletes.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.playerCode} • {a.enrolledSports.join(", ")})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <Input
                   label="Athlete Full Name *"
                   placeholder="e.g. Leo Vance"

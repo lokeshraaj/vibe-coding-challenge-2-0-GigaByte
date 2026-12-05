@@ -304,6 +304,7 @@ export type TrialSquadStatus = 'DRAFT' | 'LOCKED';
 
 export interface ITrialSquadPlayerSnapshot {
   playerId: string;
+  athleteKey?: string;
   playerCode: string;
   playerName: string;
   position: string;
@@ -328,7 +329,9 @@ export interface ITrialSquad {
   actualCount: number;
   isShort: boolean;
   shortageReason?: string;
+  autoSelectedPlayers: ITrialSquadPlayerSnapshot[];
   selectedPlayers: ITrialSquadPlayerSnapshot[];
+  isManuallyModified: boolean;
   lockedAt?: string | null;
   lockedBy?: string | null;
   version: number;

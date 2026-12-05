@@ -4,6 +4,7 @@ import { MongoDBAdapter } from "@auth/mongodb-adapter";
 import clientPromise from "@/lib/db/mongodb-client";
 import { connectToDatabase } from "@/lib/db/mongodb";
 import { User, Coach, Scout, Player, Account } from "@/models";
+import { getRuntimeAuthSecret } from "@/lib/auth/jwt";
 
 const providers = [];
 
@@ -121,5 +122,5 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       return session;
     },
   },
-  secret: process.env.AUTH_SECRET || process.env.JWT_SECRET || "athlix_super_secure_production_ready_jwt_secret_key_2026_xyz987654321",
+  secret: process.env.AUTH_SECRET || process.env.JWT_SECRET || getRuntimeAuthSecret(),
 });

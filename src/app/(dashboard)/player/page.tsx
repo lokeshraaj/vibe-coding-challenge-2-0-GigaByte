@@ -19,6 +19,12 @@ interface PlayerDashboardData {
     sport: string;
     position: string;
   };
+  sportProfiles?: Array<{
+    id: string;
+    playerCode: string;
+    sport: string;
+    position: string;
+  }>;
   eligibility: IEligibilityCalculation;
   matches: Array<{
     id: string;
@@ -28,17 +34,27 @@ interface PlayerDashboardData {
     scoreLabel: string;
     result: string;
   }>;
+  attendanceHistory?: Array<{
+    id: string;
+    date: string;
+    sessionTitle: string;
+    sport: string;
+    sessionStatus: string;
+    status: "PRESENT" | "ABSENT";
+  }>;
 }
 
 export default function PlayerDashboardPage() {
   const [data, setData] = useState<PlayerDashboardData | null>(null);
+  const [selectedProfileId, setSelectedProfileId] = useState<string>("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     async function loadPlayerData() {
       try {
         setLoading(true);
-        const res = await fetch("/api/dashboard/stats");
+        const query = selectedProfileId ? `?playerId=${selectedProfileId}` : "";
+        const res = await fetch(`/api/dashboard/stats${query}`);
         if (res.ok) {
           const json = await res.json();
           setData(json.stats);
@@ -51,7 +67,7 @@ export default function PlayerDashboardPage() {
       }
     }
     loadPlayerData();
-  }, []);
+  }, [selectedProfileId]);
 
   const elig = data?.eligibility;
 
@@ -92,6 +108,31 @@ export default function PlayerDashboardPage() {
               </p>
             </div>
           </div>
+
+          {data?.sportProfiles && data.sportProfiles.length > 1 && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#8B969E]">
+                Enrolled Sports:
+              </span>
+              {data.sportProfiles.map((sp) => {
+                const isActive = sp.id === data.player.id;
+                return (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    onClick={() => setSelectedProfileId(sp.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                      isActive
+                        ? "bg-[#101820] text-[#C6F432] border-[#101820]"
+                        : "bg-[#F4F3EE] text-[#101820] border-[#DCE1E3] hover:border-[#101820]"
+                    }`}
+                  >
+                    {sp.sport} ({sp.playerCode})
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Core Metrics */}
@@ -249,6 +290,54 @@ export default function PlayerDashboardPage() {
             ) : (
               <div className="py-8 text-center text-xs text-[#8B969E]">
                 No match participation records logged yet.
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Personal Attendance History Table */}
+        <Card className="border-[#DCE1E3] bg-white shadow-sm">
+          <CardHeader className="pb-3 border-b border-[#DCE1E3]">
+            <CardTitle className="text-base flex items-center gap-2 text-[#101820]">
+              <CalendarCheck className="h-5 w-5 text-[#101820]" />
+              <span>Personal Attendance History</span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            {loading ? (
+              <div className="py-8 text-center text-xs text-[#8B969E]">Loading attendance history...</div>
+            ) : data?.attendanceHistory && data.attendanceHistory.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#DCE1E3] bg-[#F4F3EE] text-[10px] uppercase font-bold tracking-wider text-[#8B969E]">
+                      <th className="p-4">Session Date</th>
+                      <th className="p-4">Practice Session</th>
+                      <th className="p-4">Sport</th>
+                      <th className="p-4">Attendance</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#DCE1E3]">
+                    {data.attendanceHistory.map((a) => (
+                      <tr key={a.id} className="hover:bg-[#F4F3EE] transition-colors">
+                        <td className="p-4 font-bold text-[#101820]">
+                          {a.date ? new Date(a.date).toLocaleDateString() : "—"}
+                        </td>
+                        <td className="p-4 font-semibold text-[#101820]">
+                          {a.sessionTitle}
+                        </td>
+                        <td className="p-4 text-[#8B969E] font-semibold">{a.sport}</td>
+                        <td className="p-4">
+                          <StatusBadge status={a.status} type="attendance" />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="py-8 text-center text-xs text-[#8B969E]">
+                No practice attendance records logged yet.
               </div>
             )}
           </CardContent>

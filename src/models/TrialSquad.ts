@@ -3,6 +3,7 @@ import { TrialSquadStatus } from "@/types";
 
 export interface ITrialSquadPlayerSubdoc {
   playerId: mongoose.Types.ObjectId;
+  athleteKey?: string;
   playerCode: string;
   playerName: string;
   position: string;
@@ -21,7 +22,9 @@ export interface ITrialSquadDocument extends Document {
   sport: string;
   trialDate: Date; // Normalized to UTC 00:00:00.000Z (YYYY-MM-DD)
   title?: string;
+  autoSelectedPlayers: ITrialSquadPlayerSubdoc[];
   selectedPlayers: ITrialSquadPlayerSubdoc[];
+  isManuallyModified: boolean;
   status: TrialSquadStatus;
   requiredCount: number;
   actualCount: number;
@@ -37,6 +40,7 @@ export interface ITrialSquadDocument extends Document {
 const TrialSquadPlayerSchema = new Schema<ITrialSquadPlayerSubdoc>(
   {
     playerId: { type: Schema.Types.ObjectId, ref: "Player", required: true },
+    athleteKey: { type: String, trim: true },
     playerCode: { type: String, required: true, trim: true, uppercase: true },
     playerName: { type: String, required: true, trim: true },
     position: { type: String, required: true, trim: true },
@@ -58,6 +62,16 @@ const TrialSquadSchema = new Schema<ITrialSquadDocument>(
     sport: { type: String, required: true, trim: true },
     trialDate: { type: Date, required: true },
     title: { type: String, default: "", trim: true },
+    autoSelectedPlayers: {
+      type: [TrialSquadPlayerSchema],
+      default: [],
+      validate: {
+        validator: function (arr: ITrialSquadPlayerSubdoc[]) {
+          return arr.length <= 5;
+        },
+        message: "Auto-selected trial squad cannot have more than 5 players.",
+      },
+    },
     selectedPlayers: {
       type: [TrialSquadPlayerSchema],
       default: [],
@@ -68,6 +82,7 @@ const TrialSquadSchema = new Schema<ITrialSquadDocument>(
         message: "A trial squad cannot have more than 5 players.",
       },
     },
+    isManuallyModified: { type: Boolean, required: true, default: false },
     status: {
       type: String,
       enum: ["DRAFT", "LOCKED"],
@@ -97,6 +112,19 @@ TrialSquadSchema.index(
   {
     unique: true,
     partialFilterExpression: { "selectedPlayers.playerId": { $exists: true } },
+  }
+);
+
+/**
+ * DB-level concurrency-safe enforcement across multi-sport player profiles:
+ * An athlete (identified by canonical athleteKey across all sport profiles) may participate in only
+ * one TrialSquad on a particular date across the entire academy.
+ */
+TrialSquadSchema.index(
+  { academyId: 1, trialDate: 1, "selectedPlayers.athleteKey": 1 },
+  {
+    unique: true,
+    partialFilterExpression: { "selectedPlayers.athleteKey": { $exists: true } },
   }
 );
 

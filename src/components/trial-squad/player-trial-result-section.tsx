@@ -18,6 +18,14 @@ interface PlayerTrialApiPayload {
     averageScore: number | null;
     hasRecordedScore: boolean;
   };
+  sportProfiles?: Array<{
+    id: string;
+    playerCode: string;
+    sport: string;
+    eligibilityStatus: "READY" | "NOT_READY";
+    averageScore: number | null;
+    hasRecordedScore: boolean;
+  }>;
   results: IPlayerTrialResult[];
 }
 
@@ -36,7 +44,11 @@ export function PlayerTrialResultSection() {
         if (!res.ok) {
           throw new Error(json.error || "Failed to load trial results");
         }
-        setData({ player: json.player, results: json.results || [] });
+        setData({
+          player: json.player,
+          sportProfiles: json.sportProfiles || [],
+          results: json.results || [],
+        });
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : "Failed to load trial results");
       } finally {
@@ -73,33 +85,63 @@ export function PlayerTrialResultSection() {
           </div>
         )}
 
-        {/* Personal Average Summary Banner */}
-        {data?.player && (
-          <div className="p-4 rounded-xl bg-[#F4F3EE] border border-[#DCE1E3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[#8B969E] block">
-                Your {data.player.sport} Match Average
-              </span>
-              <div className="flex items-center gap-2 mt-0.5">
-                <Trophy className="h-4 w-4 text-[#101820]" />
-                {data.player.hasRecordedScore && data.player.averageScore !== null ? (
-                  <span className="text-xl font-extrabold font-mono text-[#101820]">
-                    {data.player.averageScore}
+        {/* Personal Average Summary Banner (Separate Per Sport) */}
+        {data?.sportProfiles && data.sportProfiles.length > 1 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {data.sportProfiles.map((sp) => (
+              <div
+                key={sp.id}
+                className="p-4 rounded-xl bg-[#F4F3EE] border border-[#DCE1E3] flex flex-col justify-between gap-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#101820]">
+                    {sp.sport} ({sp.playerCode})
                   </span>
-                ) : (
-                  <Badge variant="outline" className="text-xs text-[#8B969E]">
-                    No Recorded Score Yet
-                  </Badge>
-                )}
+                  <StatusBadge status={sp.eligibilityStatus} type="eligibility" />
+                </div>
+                <div className="flex items-center gap-2 mt-1">
+                  <Trophy className="h-4 w-4 text-[#101820]" />
+                  {sp.hasRecordedScore && sp.averageScore !== null ? (
+                    <span className="text-xl font-extrabold font-mono text-[#101820]">
+                      {sp.averageScore}
+                    </span>
+                  ) : (
+                    <Badge variant="outline" className="text-xs text-[#8B969E]">
+                      No Recorded Score Yet
+                    </Badge>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          data?.player && (
+            <div className="p-4 rounded-xl bg-[#F4F3EE] border border-[#DCE1E3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#8B969E] block">
+                  Your {data.player.sport} Match Average
+                </span>
+                <div className="flex items-center gap-2 mt-0.5">
+                  <Trophy className="h-4 w-4 text-[#101820]" />
+                  {data.player.hasRecordedScore && data.player.averageScore !== null ? (
+                    <span className="text-xl font-extrabold font-mono text-[#101820]">
+                      {data.player.averageScore}
+                    </span>
+                  ) : (
+                    <Badge variant="outline" className="text-xs text-[#8B969E]">
+                      No Recorded Score Yet
+                    </Badge>
+                  )}
+                </div>
+              </div>
+              <div className="text-xs text-[#8B969E]">
+                <span className="font-bold text-[#101820] uppercase block">
+                  Trial Eligibility
+                </span>
+                <StatusBadge status={data.player.eligibilityStatus} type="eligibility" />
               </div>
             </div>
-            <div className="text-xs text-[#8B969E]">
-              <span className="font-bold text-[#101820] uppercase block">
-                Trial Eligibility
-              </span>
-              <StatusBadge status={data.player.eligibilityStatus} type="eligibility" />
-            </div>
-          </div>
+          )
         )}
 
         {loading ? (

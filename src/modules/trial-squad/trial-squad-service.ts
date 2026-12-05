@@ -10,6 +10,7 @@ import {
   TrialSquad,
   ITrialSquadDocument,
   ITrialSquadPlayerSubdoc,
+  resolveAthleteKey,
 } from "@/models";
 import { calculatePlayerEligibilityFromDb } from "@/modules/eligibility/eligibility-service";
 import {
@@ -109,6 +110,7 @@ function isDuplicateKeyError(error: unknown): boolean {
 function mapSnapshotToDto(subdoc: ITrialSquadPlayerSubdoc): ITrialSquadPlayerSnapshot {
   return {
     playerId: subdoc.playerId.toString(),
+    athleteKey: subdoc.athleteKey,
     playerCode: subdoc.playerCode,
     playerName: subdoc.playerName,
     position: subdoc.position,
@@ -127,11 +129,37 @@ function mapSnapshotToDto(subdoc: ITrialSquadPlayerSubdoc): ITrialSquadPlayerSna
   };
 }
 
+function areSameSelectionSets(
+  a: Array<{ playerId: mongoose.Types.ObjectId | string }>,
+  b: Array<{ playerId: mongoose.Types.ObjectId | string }>
+): boolean {
+  if (a.length !== b.length) return false;
+  const setA = new Set(a.map((item) => item.playerId.toString()));
+  return b.every((item) => setA.has(item.playerId.toString()));
+}
+
 function mapSquadDocToDto(doc: ITrialSquadDocument | Record<string, any>): ITrialSquad {
   const players = (doc.selectedPlayers || []).map(mapSnapshotToDto);
+  const autoPlayers = (
+    doc.autoSelectedPlayers && doc.autoSelectedPlayers.length > 0
+      ? doc.autoSelectedPlayers
+      : doc.isManuallyModified
+      ? []
+      : doc.selectedPlayers || []
+  ).map(mapSnapshotToDto);
   const actualCount = typeof doc.actualCount === "number" ? doc.actualCount : players.length;
   const requiredCount =
     typeof doc.requiredCount === "number" ? doc.requiredCount : REQUIRED_SQUAD_SIZE;
+
+  const isManuallyModified =
+    typeof doc.isManuallyModified === "boolean"
+      ? doc.isManuallyModified
+      : players.some((p: ITrialSquadPlayerSnapshot) => p.selectedManually) ||
+        (autoPlayers.length > 0 &&
+          !areSameSelectionSets(
+            players.map((p: ITrialSquadPlayerSnapshot) => ({ playerId: p.playerId })),
+            autoPlayers.map((p: ITrialSquadPlayerSnapshot) => ({ playerId: p.playerId }))
+          ));
 
   return {
     id: doc._id.toString(),
@@ -145,7 +173,9 @@ function mapSquadDocToDto(doc: ITrialSquadDocument | Record<string, any>): ITria
     actualCount,
     isShort: typeof doc.isShort === "boolean" ? doc.isShort : actualCount < requiredCount,
     shortageReason: doc.shortageReason || "",
+    autoSelectedPlayers: autoPlayers,
     selectedPlayers: players,
+    isManuallyModified,
     lockedAt: doc.lockedAt ? new Date(doc.lockedAt).toISOString() : null,
     lockedBy: doc.lockedBy ? doc.lockedBy.toString() : null,
     version: typeof doc.version === "number" ? doc.version : 0,
@@ -214,41 +244,81 @@ export async function computePlayersSportAverages(
   return resultMap;
 }
 
+interface AssignedAthletesOnDate {
+  byPlayerId: Map<string, { squadId: string; sport: string }>;
+  byAthleteKey: Map<string, { squadId: string; sport: string; playerId: string }>;
+}
+
 /**
- * Finds all playerIds already assigned to a TrialSquad on trialDate (any sport).
+ * Finds all playerIds AND canonical athleteKeys already assigned to a TrialSquad
+ * on trialDate across the entire academy (regardless of sport, coach, team, or squad).
  */
-async function getAssignedPlayerIdsForDate(
+async function getAssignedAthletesForDate(
+  academyId: string,
   trialDate: Date,
   excludeSquadId?: mongoose.Types.ObjectId
-): Promise<Map<string, { squadId: string; sport: string }>> {
-  const query: Record<string, unknown> = { trialDate };
+): Promise<AssignedAthletesOnDate> {
+  const query: Record<string, unknown> = {
+    academyId: assertValidObjectId(academyId, "academy"),
+    trialDate,
+  };
   if (excludeSquadId) {
     query._id = { $ne: excludeSquadId };
   }
 
   const existingSquads = await TrialSquad.find(query)
-    .select("_id sport selectedPlayers.playerId")
+    .select("_id sport selectedPlayers.playerId selectedPlayers.athleteKey")
     .lean();
 
-  const assignedMap = new Map<string, { squadId: string; sport: string }>();
+  const byPlayerId = new Map<string, { squadId: string; sport: string }>();
+  const byAthleteKey = new Map<string, { squadId: string; sport: string; playerId: string }>();
+  const missingKeyPlayerIds: mongoose.Types.ObjectId[] = [];
+  const missingKeyMeta: Array<{ playerId: string; squadId: string; sport: string }> = [];
+
   for (const sq of existingSquads) {
+    const sqId = sq._id.toString();
     for (const sp of sq.selectedPlayers || []) {
-      assignedMap.set(sp.playerId.toString(), {
-        squadId: sq._id.toString(),
-        sport: sq.sport,
-      });
+      const pId = sp.playerId.toString();
+      byPlayerId.set(pId, { squadId: sqId, sport: sq.sport });
+      if (sp.athleteKey) {
+        byAthleteKey.set(sp.athleteKey, { squadId: sqId, sport: sq.sport, playerId: pId });
+      } else {
+        missingKeyPlayerIds.push(sp.playerId as mongoose.Types.ObjectId);
+        missingKeyMeta.push({ playerId: pId, squadId: sqId, sport: sq.sport });
+      }
     }
   }
-  return assignedMap;
+
+  // Fallback resolution for legacy snapshots created prior to athleteKey persistence
+  if (missingKeyPlayerIds.length > 0) {
+    const legacyPlayers = await Player.find({ _id: { $in: missingKeyPlayerIds } })
+      .select("_id athleteGroupId userId")
+      .lean();
+    const resolvedMap = new Map(
+      legacyPlayers.map((lp) => [lp._id.toString(), resolveAthleteKey(lp as any)])
+    );
+    for (const meta of missingKeyMeta) {
+      const key = resolvedMap.get(meta.playerId) || meta.playerId;
+      if (!byAthleteKey.has(key)) {
+        byAthleteKey.set(key, {
+          squadId: meta.squadId,
+          sport: meta.sport,
+          playerId: meta.playerId,
+        });
+      }
+    }
+  }
+
+  return { byPlayerId, byAthleteKey };
 }
 
 /**
  * Validates an explicit list of playerIds against:
- * - max 5 players, no duplicates
+ * - max 5 players, no duplicate playerIds or duplicate athleteKeys
  * - academy ownership & ACTIVE status
  * - matching sport
- * - authoritative READY status (reusing calculatePlayerEligibilityFromDb)
- * - one-squad-per-player-per-date rule
+ * - authoritative READY status (reusing calculatePlayerEligibilityFromDb; trial-date absence does NOT disqualify)
+ * - one-sport-per-player-per-date rule across all sports & coaches in the academy
  * Recomputes authoritative average match scores from DB (never trusts client values).
  */
 async function evaluateAndPreparePlayerSnapshots(params: {
@@ -257,9 +327,18 @@ async function evaluateAndPreparePlayerSnapshots(params: {
   trialDate: Date;
   playerIds: string[];
   selectedManually: boolean;
+  autoSelectedIdSet?: Set<string>;
   excludeSquadId?: mongoose.Types.ObjectId;
 }): Promise<ITrialSquadPlayerSubdoc[]> {
-  const { academyId, sport, trialDate, playerIds, selectedManually, excludeSquadId } = params;
+  const {
+    academyId,
+    sport,
+    trialDate,
+    playerIds,
+    selectedManually,
+    autoSelectedIdSet,
+    excludeSquadId,
+  } = params;
 
   if (playerIds.length > REQUIRED_SQUAD_SIZE) {
     throw new ValidationError(
@@ -289,6 +368,7 @@ async function evaluateAndPreparePlayerSnapshots(params: {
 
   const playerMap = new Map(players.map((p) => [p._id.toString(), p]));
   const dateLabel = trialDate.toISOString().split("T")[0];
+  const seenAthleteKeys = new Set<string>();
 
   for (const pId of playerIds) {
     const p = playerMap.get(pId);
@@ -305,16 +385,25 @@ async function evaluateAndPreparePlayerSnapshots(params: {
         `Sport mismatch: Player '${p.name}' belongs to ${p.sport}, not ${sport}.`
       );
     }
+    const athleteKey = resolveAthleteKey(p as any);
+    if (seenAthleteKeys.has(athleteKey)) {
+      throw new ValidationError(
+        `Duplicate athlete '${p.name}' (${p.playerCode}) in squad selection.`
+      );
+    }
+    seenAthleteKeys.add(athleteKey);
   }
 
-  // One squad per player per date (across all sports)
-  const assignedMap = await getAssignedPlayerIdsForDate(trialDate, excludeSquadId);
+  // One sport per player per date across the entire academy (regardless of sport/coach/squad)
+  const assigned = await getAssignedAthletesForDate(academyId, trialDate, excludeSquadId);
   for (const pId of playerIds) {
-    const existingAssignment = assignedMap.get(pId);
+    const p = playerMap.get(pId)!;
+    const athleteKey = resolveAthleteKey(p as any);
+    const existingAssignment =
+      assigned.byPlayerId.get(pId) || assigned.byAthleteKey.get(athleteKey);
     if (existingAssignment) {
-      const p = playerMap.get(pId)!;
       throw new ConflictError(
-        `Player '${p.name}' (${p.playerCode}) already belongs to a ${existingAssignment.sport} trial squad on ${dateLabel}.`
+        `Player '${p.name}' (${p.playerCode}) is already participating in ${existingAssignment.sport} on ${dateLabel} and cannot participate in another sport on the same date.`
       );
     }
   }
@@ -343,9 +432,11 @@ async function evaluateAndPreparePlayerSnapshots(params: {
     const p = playerMap.get(pId)!;
     const elig = eligMap.get(pId)!;
     const avg = averagesMap.get(pId)!;
+    const isManualEntry = autoSelectedIdSet ? !autoSelectedIdSet.has(pId) : selectedManually;
 
     return {
       playerId: p._id as mongoose.Types.ObjectId,
+      athleteKey: resolveAthleteKey(p as any),
       playerCode: p.playerCode,
       playerName: p.name,
       position: p.position,
@@ -354,7 +445,7 @@ async function evaluateAndPreparePlayerSnapshots(params: {
       averageScore: avg.averageScore,
       hasRecordedScore: avg.hasRecordedScore,
       rank: index + 1,
-      selectedManually,
+      selectedManually: isManualEntry,
       selectedAt: now,
     };
   });
@@ -363,6 +454,8 @@ async function evaluateAndPreparePlayerSnapshots(params: {
 /**
  * Selects up to 5 available Ready candidates in (academyId, sport) on trialDate,
  * ranked strictly by one-sport average match score descending (missing scores last).
+ * Excludes athletes already participating in any sport on trialDate.
+ * Single-day session absence never disqualifies a Ready player.
  */
 async function autoSelectRankedSnapshots(params: {
   academyId: string;
@@ -385,10 +478,12 @@ async function autoSelectRankedSnapshots(params: {
     status: "ACTIVE",
   }).lean();
 
-  const assignedMap = await getAssignedPlayerIdsForDate(trialDate, excludeSquadId);
-  const availablePlayers = activePlayers.filter(
-    (p) => !assignedMap.has(p._id.toString())
-  );
+  const assigned = await getAssignedAthletesForDate(academyId, trialDate, excludeSquadId);
+  const availablePlayers = activePlayers.filter((p) => {
+    const pId = p._id.toString();
+    const athleteKey = resolveAthleteKey(p as any);
+    return !assigned.byPlayerId.has(pId) && !assigned.byAthleteKey.has(athleteKey);
+  });
 
   // Authoritative Ready check via existing eligibility-service
   const eligibilities = await Promise.all(
@@ -404,6 +499,7 @@ async function autoSelectRankedSnapshots(params: {
 
   const readyIds = readyPlayers.map((p) => p._id.toString());
   const averagesMap = await computePlayersSportAverages(academyId, sport, readyIds);
+  const playerDocMap = new Map(readyPlayers.map((p) => [p._id.toString(), p]));
 
   const candidates: TrialSquadCandidate[] = readyPlayers.map((p) => {
     const pId = p._id.toString();
@@ -432,19 +528,23 @@ async function autoSelectRankedSnapshots(params: {
   );
 
   const now = new Date();
-  const snapshots: ITrialSquadPlayerSubdoc[] = outcome.selected.map((c, idx) => ({
-    playerId: new mongoose.Types.ObjectId(c.playerId),
-    playerCode: c.playerCode,
-    playerName: c.playerName,
-    position: c.position,
-    attendancePercentage: c.attendancePercentage,
-    matchesPlayed: c.matchesPlayed,
-    averageScore: c.averageScore,
-    hasRecordedScore: c.hasRecordedScore,
-    rank: idx + 1,
-    selectedManually: false,
-    selectedAt: now,
-  }));
+  const snapshots: ITrialSquadPlayerSubdoc[] = outcome.selected.map((c, idx) => {
+    const pDoc = playerDocMap.get(c.playerId)!;
+    return {
+      playerId: new mongoose.Types.ObjectId(c.playerId),
+      athleteKey: resolveAthleteKey(pDoc as any),
+      playerCode: c.playerCode,
+      playerName: c.playerName,
+      position: c.position,
+      attendancePercentage: c.attendancePercentage,
+      matchesPlayed: c.matchesPlayed,
+      averageScore: c.averageScore,
+      hasRecordedScore: c.hasRecordedScore,
+      rank: idx + 1,
+      selectedManually: false,
+      selectedAt: now,
+    };
+  });
 
   return {
     snapshots,
@@ -530,17 +630,36 @@ export async function createTrialSquad(
   const dateLabel = trialDate.toISOString().split("T")[0];
   const squadTitle = input.title?.trim() || `${effectiveSport} Trial Squad — ${dateLabel}`;
 
-  // Explicit manual player selection on creation
+  // Explicit manual player selection on creation (while preserving initial auto-selected reference)
   if (input.playerIds !== undefined) {
-    const snapshots = await evaluateAndPreparePlayerSnapshots({
-      academyId: input.academyId,
-      sport: effectiveSport,
-      trialDate,
-      playerIds: input.playerIds,
-      selectedManually: true,
-    });
+    const [autoReference, snapshots] = await Promise.all([
+      autoSelectRankedSnapshots({
+        academyId: input.academyId,
+        sport: effectiveSport,
+        trialDate,
+      }),
+      evaluateAndPreparePlayerSnapshots({
+        academyId: input.academyId,
+        sport: effectiveSport,
+        trialDate,
+        playerIds: input.playerIds,
+        selectedManually: true,
+      }),
+    ]);
 
-    const actualCount = snapshots.length;
+    const autoIdSet = new Set(
+      autoReference.snapshots.map((s) => s.playerId.toString())
+    );
+    const taggedSnapshots = snapshots.map((s) => ({
+      ...s,
+      selectedManually: !autoIdSet.has(s.playerId.toString()),
+    }));
+    const isManuallyModified = !areSameSelectionSets(
+      taggedSnapshots,
+      autoReference.snapshots
+    );
+
+    const actualCount = taggedSnapshots.length;
     const { isShort, shortageReason } = buildShortSquadSummary(
       actualCount,
       effectiveSport,
@@ -555,7 +674,9 @@ export async function createTrialSquad(
         sport: effectiveSport,
         trialDate,
         title: squadTitle,
-        selectedPlayers: snapshots,
+        autoSelectedPlayers: autoReference.snapshots,
+        selectedPlayers: taggedSnapshots,
+        isManuallyModified,
         status: "DRAFT",
         requiredCount: REQUIRED_SQUAD_SIZE,
         actualCount,
@@ -569,7 +690,13 @@ export async function createTrialSquad(
         actorId: input.actorUserId,
         action: "TRIAL_SQUAD_CREATED",
         resourceId: created._id.toString(),
-        details: { sport: effectiveSport, trialDate: dateLabel, actualCount, isShort },
+        details: {
+          sport: effectiveSport,
+          trialDate: dateLabel,
+          actualCount,
+          isShort,
+          isManuallyModified,
+        },
       });
 
       const squad = mapSquadDocToDto(created);
@@ -611,7 +738,9 @@ export async function createTrialSquad(
         sport: effectiveSport,
         trialDate,
         title: squadTitle,
+        autoSelectedPlayers: selection.snapshots,
         selectedPlayers: selection.snapshots,
+        isManuallyModified: false,
         status: "DRAFT",
         requiredCount: selection.requiredCount,
         actualCount: selection.actualCount,
@@ -876,7 +1005,15 @@ export async function updateTrialSquadDraft(
   }
 
   const currentIds = existing.selectedPlayers.map((p) => p.playerId.toString());
+  const preservedAutoSelected =
+    existing.autoSelectedPlayers && existing.autoSelectedPlayers.length > 0
+      ? existing.autoSelectedPlayers
+      : existing.isManuallyModified
+      ? []
+      : existing.selectedPlayers;
   let nextSnapshots: ITrialSquadPlayerSubdoc[] = [];
+  let nextAutoSelected = preservedAutoSelected;
+  let isManuallyModified = Boolean(existing.isManuallyModified);
 
   if (input.action === "AUTO_SELECT") {
     const autoResult = await autoSelectRankedSnapshots({
@@ -886,6 +1023,8 @@ export async function updateTrialSquadDraft(
       excludeSquadId: existing._id as mongoose.Types.ObjectId,
     });
     nextSnapshots = autoResult.snapshots;
+    nextAutoSelected = autoResult.snapshots;
+    isManuallyModified = false;
   } else {
     let targetPlayerIds: string[];
 
@@ -940,14 +1079,17 @@ export async function updateTrialSquadDraft(
         throw new ValidationError("Unsupported update action.");
     }
 
+    const autoIdSet = new Set(preservedAutoSelected.map((p) => p.playerId.toString()));
     nextSnapshots = await evaluateAndPreparePlayerSnapshots({
       academyId: input.academyId,
       sport: existing.sport,
       trialDate: existing.trialDate,
       playerIds: targetPlayerIds,
-      selectedManually: input.action !== "SET" || input.playerIds !== undefined,
+      selectedManually: true,
+      autoSelectedIdSet: autoIdSet,
       excludeSquadId: existing._id as mongoose.Types.ObjectId,
     });
+    isManuallyModified = !areSameSelectionSets(nextSnapshots, preservedAutoSelected);
   }
 
   const actualCount = nextSnapshots.length;
@@ -959,7 +1101,9 @@ export async function updateTrialSquadDraft(
   );
 
   const updateFields: Record<string, unknown> = {
+    autoSelectedPlayers: nextAutoSelected,
     selectedPlayers: nextSnapshots,
+    isManuallyModified,
     actualCount,
     isShort,
     shortageReason,
@@ -1168,8 +1312,9 @@ export async function lockTrialSquad(
 }
 
 /**
- * 6. Retrieve the authenticated player's own IN/OUT result and average match score.
- * Rejects any attempt to query another playerId.
+ * 6. Retrieve the authenticated player's own IN/OUT result and average match score across all
+ * enrolled sports (separately per sport, never mixing scores across sports).
+ * Rejects any attempt to query another athlete's playerId.
  */
 export async function getPlayerOwnTrialResults(params: {
   academyId: string;
@@ -1187,48 +1332,102 @@ export async function getPlayerOwnTrialResults(params: {
     averageScore: number | null;
     hasRecordedScore: boolean;
   };
+  sportProfiles: Array<{
+    id: string;
+    playerCode: string;
+    sport: string;
+    eligibilityStatus: "READY" | "NOT_READY";
+    averageScore: number | null;
+    hasRecordedScore: boolean;
+  }>;
   results: IPlayerTrialResult[];
 }> {
   const academyObjId = assertValidObjectId(params.academyId, "academy");
   const userObjId = assertValidObjectId(params.userId, "user");
 
-  let playerDoc = null;
+  // Resolve primary anchor player record for this authenticated user
+  let anchorPlayer = null;
   if (params.sessionPlayerId && mongoose.Types.ObjectId.isValid(params.sessionPlayerId)) {
-    playerDoc = await Player.findOne({
+    anchorPlayer = await Player.findOne({
       _id: new mongoose.Types.ObjectId(params.sessionPlayerId),
       academyId: academyObjId,
     }).lean();
   }
-  if (!playerDoc) {
-    playerDoc = await Player.findOne({
+  if (!anchorPlayer) {
+    anchorPlayer = await Player.findOne({
       userId: userObjId,
       academyId: academyObjId,
     }).lean();
   }
 
-  if (!playerDoc) {
+  if (!anchorPlayer) {
     throw new NotFoundError("Player profile not found in this academy.");
   }
 
-  const resolvedPlayerId = playerDoc._id.toString();
+  // Fetch ALL sport profiles belonging to the same athlete (via userId or athleteGroupId)
+  const profileConditions: Record<string, unknown>[] = [
+    { _id: anchorPlayer._id },
+    { userId: userObjId },
+  ];
+  if (anchorPlayer.athleteGroupId) {
+    profileConditions.push({ athleteGroupId: anchorPlayer.athleteGroupId });
+  }
 
-  // Strictly block ID tampering
-  if (params.requestedPlayerId && params.requestedPlayerId !== resolvedPlayerId) {
+  const allProfilesRaw = await Player.find({
+    academyId: academyObjId,
+    $or: profileConditions,
+  }).lean();
+
+  const seenProfileIds = new Set<string>([anchorPlayer._id.toString()]);
+  const myProfiles = [anchorPlayer];
+  for (const p of allProfilesRaw) {
+    const id = p._id.toString();
+    if (!seenProfileIds.has(id)) {
+      seenProfileIds.add(id);
+      myProfiles.push(p);
+    }
+  }
+
+  // Strictly block ID tampering across other athletes
+  if (params.requestedPlayerId && !seenProfileIds.has(params.requestedPlayerId)) {
     throw new ForbiddenError(
       "Unauthorized: Players can only view their own trial squad result."
     );
   }
 
-  const [eligibility, averagesMap] = await Promise.all([
-    calculatePlayerEligibilityFromDb(params.academyId, resolvedPlayerId),
-    computePlayersSportAverages(params.academyId, playerDoc.sport, [resolvedPlayerId]),
-  ]);
+  const activeProfiles = params.requestedPlayerId
+    ? myProfiles.filter((p) => p._id.toString() === params.requestedPlayerId)
+    : myProfiles;
 
-  const currentAverage = averagesMap.get(resolvedPlayerId)!;
+  // Evaluate eligibility and sport-specific average separately for each enrolled sport
+  const sportMetrics = await Promise.all(
+    activeProfiles.map(async (prof) => {
+      const pId = prof._id.toString();
+      const [eligibility, averagesMap] = await Promise.all([
+        calculatePlayerEligibilityFromDb(params.academyId, pId),
+        computePlayersSportAverages(params.academyId, prof.sport, [pId]),
+      ]);
+      const avg = averagesMap.get(pId)!;
+      return {
+        profile: prof,
+        pId,
+        eligibility,
+        avg,
+      };
+    })
+  );
 
+  const metricsBySport = new Map<string, (typeof sportMetrics)[number]>();
+  const metricsByPlayerId = new Map<string, (typeof sportMetrics)[number]>();
+  for (const m of sportMetrics) {
+    metricsBySport.set(m.profile.sport.trim().toLowerCase(), m);
+    metricsByPlayerId.set(m.pId, m);
+  }
+
+  const sportRegexes = activeProfiles.map((p) => buildSportRegex(p.sport));
   const squadQuery: Record<string, unknown> = {
     academyId: academyObjId,
-    sport: buildSportRegex(playerDoc.sport),
+    sport: sportRegexes.length === 1 ? sportRegexes[0] : { $in: sportRegexes },
   };
 
   if (params.trialDate) {
@@ -1240,16 +1439,19 @@ export async function getPlayerOwnTrialResults(params: {
     .lean();
 
   const results: IPlayerTrialResult[] = squads.map((sq) => {
-    const entry = (sq.selectedPlayers || []).find(
-      (sp: ITrialSquadPlayerSubdoc) => sp.playerId.toString() === resolvedPlayerId
+    const matchingMetric = metricsBySport.get(sq.sport.trim().toLowerCase()) || sportMetrics[0];
+    const entry = (sq.selectedPlayers || []).find((sp: ITrialSquadPlayerSubdoc) =>
+      metricsByPlayerId.has(sp.playerId.toString())
     );
     const isIn = Boolean(entry);
     const avgScore = isIn
       ? typeof entry!.averageScore === "number" && Number.isFinite(entry!.averageScore)
         ? entry!.averageScore
         : null
-      : currentAverage.averageScore;
-    const hasScore = isIn ? Boolean(entry!.hasRecordedScore) : currentAverage.hasRecordedScore;
+      : matchingMetric.avg.averageScore;
+    const hasScore = isIn
+      ? Boolean(entry!.hasRecordedScore)
+      : matchingMetric.avg.hasRecordedScore;
 
     return {
       squadId: sq._id.toString(),
@@ -1260,21 +1462,32 @@ export async function getPlayerOwnTrialResults(params: {
       result: isIn ? "IN" : "OUT",
       playerAverageScore: avgScore,
       hasRecordedScore: hasScore,
-      eligibilityStatus: eligibility.status,
+      eligibilityStatus: matchingMetric.eligibility.status,
       lockedAt: sq.lockedAt ? new Date(sq.lockedAt).toISOString() : null,
     };
   });
 
+  const primaryMetric =
+    metricsByPlayerId.get(anchorPlayer._id.toString()) || sportMetrics[0];
+
   return {
     player: {
-      id: resolvedPlayerId,
-      playerCode: playerDoc.playerCode,
-      name: playerDoc.name,
-      sport: playerDoc.sport,
-      eligibilityStatus: eligibility.status,
-      averageScore: currentAverage.averageScore,
-      hasRecordedScore: currentAverage.hasRecordedScore,
+      id: primaryMetric.pId,
+      playerCode: primaryMetric.profile.playerCode,
+      name: primaryMetric.profile.name,
+      sport: primaryMetric.profile.sport,
+      eligibilityStatus: primaryMetric.eligibility.status,
+      averageScore: primaryMetric.avg.averageScore,
+      hasRecordedScore: primaryMetric.avg.hasRecordedScore,
     },
+    sportProfiles: sportMetrics.map((m) => ({
+      id: m.pId,
+      playerCode: m.profile.playerCode,
+      sport: m.profile.sport,
+      eligibilityStatus: m.eligibility.status,
+      averageScore: m.avg.averageScore,
+      hasRecordedScore: m.avg.hasRecordedScore,
+    })),
     results,
   };
 }
@@ -1393,9 +1606,12 @@ export async function getTrialSquadCandidates(params: {
     status: "ACTIVE",
   }).lean();
 
-  const assignedMap = normalizedDate
-    ? await getAssignedPlayerIdsForDate(normalizedDate, excludeObjId)
-    : new Map<string, { squadId: string; sport: string }>();
+  const assignedAthletes = normalizedDate
+    ? await getAssignedAthletesForDate(params.academyId, normalizedDate, excludeObjId)
+    : {
+        byPlayerId: new Map<string, { squadId: string; sport: string }>(),
+        byAthleteKey: new Map<string, { squadId: string; sport: string; playerId: string }>(),
+      };
 
   const eligibilities = await Promise.all(
     activePlayers.map((p) =>
@@ -1411,6 +1627,9 @@ export async function getTrialSquadCandidates(params: {
 
   const readyIds = readyPlayers.map((p) => p._id.toString());
   const averagesMap = await computePlayersSportAverages(params.academyId, params.sport, readyIds);
+  const athleteKeyMap = new Map(
+    readyPlayers.map((p) => [p._id.toString(), resolveAthleteKey(p as any)])
+  );
 
   const rawCandidates: TrialSquadCandidate[] = readyPlayers.map((p) => {
     const pId = p._id.toString();
@@ -1434,7 +1653,9 @@ export async function getTrialSquadCandidates(params: {
   const sorted = rawCandidates.sort(compareTrialCandidates);
 
   const candidates: RankedReadyCandidateDto[] = sorted.map((c, idx) => {
-    const booking = assignedMap.get(c.playerId);
+    const key = athleteKeyMap.get(c.playerId) || c.playerId;
+    const booking =
+      assignedAthletes.byPlayerId.get(c.playerId) || assignedAthletes.byAthleteKey.get(key);
     return {
       ...c,
       rank: idx + 1,

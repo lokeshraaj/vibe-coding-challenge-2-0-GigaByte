@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { Player, Coach, User, Academy, AuditLog } from "@/models";
+import { Player, Coach, User, Academy, AuditLog, resolveAthleteKey } from "@/models";
 import { calculateAge } from "@/lib/utils";
 import { generateAthlixId } from "@/lib/id-generator";
 import { sendPlayerNotificationEmail } from "@/lib/email/brevo";
@@ -16,6 +16,8 @@ export interface CreatePlayerInput {
   position: string;
   photoUrl?: string;
   enrollmentDate: string;
+  existingPlayerId?: string;
+  existingPlayerCode?: string;
   contact?: {
     phone?: string;
     email?: string;
@@ -70,86 +72,209 @@ export async function createPlayer(input: CreatePlayerInput, actorId?: string) {
     sport: effectiveSport,
   });
 
+  const academyObjId = new mongoose.Types.ObjectId(input.academyId);
   const playerId = new mongoose.Types.ObjectId();
   let userId: mongoose.Types.ObjectId | undefined = undefined;
-  const hasEmail = Boolean(input.contact?.email?.trim());
-  const normalizedEmail = input.contact?.email?.trim().toLowerCase();
+  let existingUserStatus: string | undefined = undefined;
+  let existingSibling: any = null;
+
+  // Support enrolling an existing academy athlete into another sport by ID/Code
+  if (input.existingPlayerId) {
+    if (!mongoose.Types.ObjectId.isValid(input.existingPlayerId)) {
+      throw new BadRequestError("Invalid existingPlayerId.");
+    }
+    existingSibling = await Player.findOne({
+      _id: new mongoose.Types.ObjectId(input.existingPlayerId),
+      academyId: academyObjId,
+    });
+    if (!existingSibling) {
+      throw new NotFoundError("Existing athlete record not found in this academy.");
+    }
+  } else if (input.existingPlayerCode && input.existingPlayerCode.trim()) {
+    existingSibling = await Player.findOne({
+      academyId: academyObjId,
+      playerCode: input.existingPlayerCode.trim().toUpperCase(),
+    });
+    if (!existingSibling) {
+      throw new NotFoundError(
+        `Existing athlete code '${input.existingPlayerCode.trim().toUpperCase()}' not found in this academy.`
+      );
+    }
+  }
+
+  const rawEmail =
+    input.contact?.email?.trim() || existingSibling?.contact?.email?.trim() || "";
+  const hasEmail = Boolean(rawEmail);
+  const normalizedEmail = hasEmail ? rawEmail.toLowerCase() : undefined;
 
   // Validate and normalize contact phone numbers
   let normalizedPhone = "";
-  if (input.contact?.phone && input.contact.phone.trim()) {
-    const phoneCheck = validateAndNormalizePhone(input.contact.phone);
+  const rawPhone = input.contact?.phone?.trim() || existingSibling?.contact?.phone?.trim() || "";
+  if (rawPhone) {
+    const phoneCheck = validateAndNormalizePhone(rawPhone);
     if (!phoneCheck.isValid) {
       throw new BadRequestError(phoneCheck.error || "Invalid player contact phone number.");
     }
-    normalizedPhone = phoneCheck.e164 || input.contact.phone.trim();
+    normalizedPhone = phoneCheck.e164 || rawPhone;
   }
 
   let normalizedEmergencyPhone = "";
-  if (input.contact?.emergencyContactPhone && input.contact.emergencyContactPhone.trim()) {
-    const emCheck = validateAndNormalizePhone(input.contact.emergencyContactPhone);
+  const rawEmergencyPhone =
+    input.contact?.emergencyContactPhone?.trim() ||
+    existingSibling?.contact?.emergencyContactPhone?.trim() ||
+    "";
+  if (rawEmergencyPhone) {
+    const emCheck = validateAndNormalizePhone(rawEmergencyPhone);
     if (!emCheck.isValid) {
       throw new BadRequestError(emCheck.error || "Invalid emergency contact phone number.");
     }
-    normalizedEmergencyPhone = emCheck.e164 || input.contact.emergencyContactPhone.trim();
+    normalizedEmergencyPhone = emCheck.e164 || rawEmergencyPhone;
   }
 
   const normalizedContact = {
-    ...input.contact,
+    ...(existingSibling?.contact || {}),
+    ...(input.contact || {}),
+    email: normalizedEmail || "",
     phone: normalizedPhone,
     emergencyContactPhone: normalizedEmergencyPhone,
   };
 
-  // If email is provided, create pending user identity for ID-based activation
+  // Determine canonical athlete identity and support multi-sport participation for the same player
+  let athleteGroupId: mongoose.Types.ObjectId = playerId;
+
   if (hasEmail && normalizedEmail) {
     const existingUser = await User.findOne({ email: normalizedEmail });
     if (existingUser) {
-      throw new ConflictError("A user account with this player email already exists.");
+      const sameAcademy =
+        existingUser.academyId && existingUser.academyId.toString() === input.academyId;
+      if (existingUser.role !== "PLAYER" || !sameAcademy) {
+        throw new ConflictError("A user account with this player email already exists.");
+      }
+
+      userId = existingUser._id as mongoose.Types.ObjectId;
+      existingUserStatus = existingUser.status;
+
+      if (!existingSibling) {
+        existingSibling = await Player.findOne({
+          academyId: academyObjId,
+          userId: existingUser._id,
+        }).sort({ createdAt: 1 });
+      }
+    } else if (!existingSibling) {
+      // Also check unactivated player profiles sharing this email in the same academy
+      existingSibling = await Player.findOne({
+        academyId: academyObjId,
+        "contact.email": new RegExp(
+          `^${normalizedEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+          "i"
+        ),
+      }).sort({ createdAt: 1 });
     }
 
-    userId = new mongoose.Types.ObjectId();
-    await User.create({
-      _id: userId,
-      academyId: new mongoose.Types.ObjectId(input.academyId),
-      role: "PLAYER",
-      name: input.name.trim(),
-      email: normalizedEmail,
-      playerId: playerId,
-      status: "PENDING",
-      metadata: {
-        phone: normalizedPhone,
-      },
-    });
+    if (!userId && existingSibling?.userId) {
+      userId = existingSibling.userId;
+      const linkedUser = await User.findById(userId).select("status");
+      existingUserStatus = linkedUser?.status;
+    }
+
+    if (!userId) {
+      userId = new mongoose.Types.ObjectId();
+      await User.create({
+        _id: userId,
+        academyId: academyObjId,
+        role: "PLAYER",
+        name: (input.name || existingSibling?.name || "Athlete").trim(),
+        email: normalizedEmail,
+        playerId: existingSibling?._id || playerId,
+        status: "PENDING",
+        metadata: {
+          phone: normalizedPhone,
+        },
+      });
+    }
+  } else if (existingSibling?.userId) {
+    userId = existingSibling.userId;
+    const linkedUser = await User.findById(userId).select("status");
+    existingUserStatus = linkedUser?.status;
   }
+
+  if (existingSibling) {
+    athleteGroupId = existingSibling.athleteGroupId
+      ? (existingSibling.athleteGroupId as mongoose.Types.ObjectId)
+      : (existingSibling._id as mongoose.Types.ObjectId);
+
+    // Backfill athleteGroupId on existing sibling profile(s) if missing
+    if (!existingSibling.athleteGroupId) {
+      await Player.updateOne(
+        { _id: existingSibling._id, athleteGroupId: null },
+        { $set: { athleteGroupId } }
+      );
+    }
+  }
+
+  // Prevent duplicate enrollment in the SAME sport for the same athlete
+  const duplicateConditions: Record<string, unknown>[] = [{ athleteGroupId }];
+  if (userId) duplicateConditions.push({ userId });
+  if (existingSibling) duplicateConditions.push({ _id: existingSibling._id });
+
+  const sameSportExisting = await Player.findOne({
+    academyId: academyObjId,
+    sport: new RegExp(`^${effectiveSport.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+    $or: duplicateConditions,
+  }).select("playerCode sport");
+
+  if (sameSportExisting) {
+    throw new ConflictError(
+      `Athlete is already enrolled in ${effectiveSport} (${sameSportExisting.playerCode}).`
+    );
+  }
+
+  const resolvedAccountStatus = userId
+    ? existingUserStatus === "ACTIVE" || existingSibling?.accountStatus === "ACTIVE"
+      ? "ACTIVE"
+      : "PENDING"
+    : "ACTIVE";
 
   const player = await Player.create({
     _id: playerId,
-    academyId: new mongoose.Types.ObjectId(input.academyId),
+    academyId: academyObjId,
     coachId: new mongoose.Types.ObjectId(input.coachId),
     userId: userId || null,
+    athleteGroupId,
     playerCode: playerCode,
-    name: input.name.trim(),
-    dateOfBirth: new Date(input.dateOfBirth),
-    gender: input.gender || "MALE",
+    name: (input.name || existingSibling?.name || "Athlete").trim(),
+    dateOfBirth: input.dateOfBirth
+      ? new Date(input.dateOfBirth)
+      : existingSibling?.dateOfBirth || new Date("2008-01-01"),
+    gender: input.gender || existingSibling?.gender || "MALE",
     sport: effectiveSport,
     position: input.position.trim(),
-    photoUrl: input.photoUrl || "",
+    photoUrl: input.photoUrl || existingSibling?.photoUrl || "",
     enrollmentDate: new Date(input.enrollmentDate),
     contact: normalizedContact,
-    accountStatus: hasEmail ? "PENDING" : "ACTIVE",
+    accountStatus: resolvedAccountStatus,
     status: "ACTIVE",
+    activatedAt: resolvedAccountStatus === "ACTIVE" ? new Date() : null,
   });
 
+  // Ensure atomic athlete ID code is always generated before multi-sport link
   // Record audit log
   try {
     if (actorId) {
       await AuditLog.create({
-        academyId: new mongoose.Types.ObjectId(input.academyId),
+        academyId: academyObjId,
         actorId: new mongoose.Types.ObjectId(actorId),
         action: "PLAYER_ENROLLED",
         resourceType: "PLAYER",
         resourceId: playerCode,
-        details: { name: player.name, playerCode, coachId: input.coachId, sport: effectiveSport },
+        details: {
+          name: player.name,
+          playerCode,
+          coachId: input.coachId,
+          sport: effectiveSport,
+          athleteGroupId: athleteGroupId.toString(),
+          isMultiSportLink: Boolean(existingSibling),
+        },
       });
     }
   } catch (err) {
@@ -175,6 +300,7 @@ export async function createPlayer(input: CreatePlayerInput, actorId?: string) {
   return {
     id: player._id.toString(),
     playerCode: player.playerCode,
+    athleteKey: resolveAthleteKey(player),
     name: player.name,
     sport: player.sport,
     position: player.position,
@@ -252,10 +378,43 @@ export async function listPlayers(filter: PlayerFilterQuery) {
     Player.countDocuments(query),
   ]);
 
+  // Resolve all enrolled sports per athlete across the academy for multi-sport awareness
+  const groupIds = items.map((p) => p.athleteGroupId).filter(Boolean);
+  const userIds = items.map((p) => p.userId).filter(Boolean);
+  const siblingSportsMap = new Map<string, Set<string>>();
+
+  if (groupIds.length > 0 || userIds.length > 0) {
+    const siblingConditions: Record<string, unknown>[] = [];
+    if (groupIds.length > 0) siblingConditions.push({ athleteGroupId: { $in: groupIds } });
+    if (userIds.length > 0) siblingConditions.push({ userId: { $in: userIds } });
+
+    const siblings = await Player.find({
+      academyId: new mongoose.Types.ObjectId(filter.academyId),
+      status: "ACTIVE",
+      $or: siblingConditions,
+    })
+      .select("_id athleteGroupId userId sport")
+      .lean();
+
+    for (const s of siblings) {
+      const key = resolveAthleteKey(s as any);
+      if (!siblingSportsMap.has(key)) {
+        siblingSportsMap.set(key, new Set<string>());
+      }
+      siblingSportsMap.get(key)!.add(s.sport);
+    }
+  }
+
   const mappedItems = items.map((p) => {
+    const athleteKey = resolveAthleteKey(p as any);
+    const sportsSet = siblingSportsMap.get(athleteKey);
+    const enrolledSports = sportsSet ? Array.from(sportsSet) : [p.sport];
+
     return {
       id: p._id.toString(),
       playerCode: p.playerCode,
+      athleteKey,
+      enrolledSports,
       name: p.name,
       dateOfBirth: p.dateOfBirth.toISOString().split("T")[0],
       age: calculateAge(p.dateOfBirth),
@@ -286,7 +445,67 @@ export async function listPlayers(filter: PlayerFilterQuery) {
   };
 }
 
+/**
+ * Lists distinct academy athletes not yet enrolled in targetSport so a coach can enroll
+ * an existing multi-sport athlete without browsing private performance/attendance metrics.
+ */
+export async function listEnrollableAthletes(academyId: string, targetSport: string) {
+  const academyObjId = new mongoose.Types.ObjectId(academyId);
+  const allActive = await Player.find({
+    academyId: academyObjId,
+    status: "ACTIVE",
+  })
+    .select("_id athleteGroupId userId playerCode name sport dateOfBirth gender contact.email")
+    .sort({ name: 1 })
+    .lean();
+
+  const byKey = new Map<
+    string,
+    {
+      id: string;
+      playerCode: string;
+      athleteKey: string;
+      name: string;
+      dateOfBirth: string;
+      gender: string;
+      email: string;
+      enrolledSports: string[];
+    }
+  >();
+
+  for (const p of allActive) {
+    const key = resolveAthleteKey(p as any);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, {
+        id: p._id.toString(),
+        playerCode: p.playerCode,
+        athleteKey: key,
+        name: p.name,
+        dateOfBirth: p.dateOfBirth.toISOString().split("T")[0],
+        gender: p.gender,
+        email: p.contact?.email || "",
+        enrolledSports: [p.sport],
+      });
+    } else if (!existing.enrolledSports.includes(p.sport)) {
+      existing.enrolledSports.push(p.sport);
+      if (!existing.email && p.contact?.email) {
+        existing.email = p.contact.email;
+      }
+    }
+  }
+
+  const normalizedTarget = targetSport.trim().toLowerCase();
+  return Array.from(byKey.values()).filter(
+    (a) => !a.enrolledSports.some((s) => s.trim().toLowerCase() === normalizedTarget)
+  );
+}
+
 export async function getPlayerById(academyId: string, playerId: string) {
+  if (!mongoose.Types.ObjectId.isValid(playerId)) {
+    throw new BadRequestError("Invalid player ID.");
+  }
+
   const player = await Player.findOne({
     _id: new mongoose.Types.ObjectId(playerId),
     academyId: new mongoose.Types.ObjectId(academyId),

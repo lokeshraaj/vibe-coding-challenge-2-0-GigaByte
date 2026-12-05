@@ -17,6 +17,14 @@ import { hashPassword } from "../auth/password";
 import { generateAcademyCode, generateAthlixId } from "../id-generator";
 
 export async function seedDatabase() {
+  const seedAdminPassword = process.env.SEED_ADMIN_PASSWORD;
+  const seedUserPassword = process.env.SEED_DEFAULT_PASSWORD || seedAdminPassword;
+  if (!seedAdminPassword || !seedUserPassword) {
+    throw new Error(
+      "Missing seed password configuration: set SEED_ADMIN_PASSWORD and SEED_DEFAULT_PASSWORD in .env.local before seeding."
+    );
+  }
+
   console.log("Connecting to database for seeding...");
   await connectToDatabase();
 
@@ -36,7 +44,7 @@ export async function seedDatabase() {
   ]);
 
   // 1. Create Platform Super Admin
-  const adminPassword = await hashPassword("AthlixAdmin2026!");
+  const adminPassword = await hashPassword(seedAdminPassword);
   const superAdmin = await User.create({
     role: "PLATFORM_ADMIN",
     name: "Platform Chief Executive",
@@ -49,7 +57,7 @@ export async function seedDatabase() {
   // 2. Create Academy A (Apex Sports Academy in Greater London)
   const academyAId = new mongoose.Types.ObjectId();
   const ownerAId = new mongoose.Types.ObjectId();
-  const ownerAPassword = await hashPassword("ApexOwner2026!");
+  const ownerAPassword = await hashPassword(seedUserPassword);
 
   const ownerA = await User.create({
     _id: ownerAId,
@@ -87,7 +95,7 @@ export async function seedDatabase() {
   // 3. Create Coach 1 (Football) under Academy A
   const coach1UserId = new mongoose.Types.ObjectId();
   const coach1Id = new mongoose.Types.ObjectId();
-  const coach1Password = await hashPassword("CoachMarcus2026!");
+  const coach1Password = await hashPassword(seedUserPassword);
 
   const coach1Code = await generateAthlixId({
     academyId: academyAId,
@@ -121,7 +129,7 @@ export async function seedDatabase() {
   // 4. Create Scout 1 assigned to Coach 1
   const scout1UserId = new mongoose.Types.ObjectId();
   const scout1Id = new mongoose.Types.ObjectId();
-  const scout1Password = await hashPassword("ScoutElena2026!");
+  const scout1Password = await hashPassword(seedUserPassword);
 
   const scout1Code = await generateAthlixId({
     academyId: academyAId,
@@ -159,7 +167,7 @@ export async function seedDatabase() {
   // Player 1: Leo Sterling (READY candidate)
   const player1UserId = new mongoose.Types.ObjectId();
   const player1Id = new mongoose.Types.ObjectId();
-  const player1Password = await hashPassword("PlayerLeo2026!");
+  const player1Password = await hashPassword(seedUserPassword);
 
   const player1Code = await generateAthlixId({
     academyId: academyAId,
@@ -339,7 +347,7 @@ export async function seedDatabase() {
   // 8. Create Academy B (Independent multi-tenant isolation demonstration)
   const academyBId = new mongoose.Types.ObjectId();
   const ownerBId = new mongoose.Types.ObjectId();
-  const ownerBPassword = await hashPassword("VanguardOwner2026!");
+  const ownerBPassword = await hashPassword(seedUserPassword);
 
   await User.create({
     _id: ownerBId,

@@ -1,8 +1,23 @@
 import { SignJWT, jwtVerify } from "jose";
 import { AuthSessionPayload } from "@/types";
 
-const JWT_SECRET_STRING = process.env.JWT_SECRET || "athlix_super_secure_production_ready_jwt_secret_key_2026_xyz987654321";
-const SECRET_KEY = new TextEncoder().encode(JWT_SECRET_STRING);
+export function getRuntimeAuthSecret(): string {
+  const envSecret = process.env.JWT_SECRET || process.env.AUTH_SECRET;
+  if (envSecret && envSecret.trim()) {
+    return envSecret;
+  }
+  const g = globalThis as unknown as { __athlixRuntimeSecret?: string };
+  if (!g.__athlixRuntimeSecret) {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    g.__athlixRuntimeSecret = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return g.__athlixRuntimeSecret;
+}
+
+function getSecretKey(): Uint8Array {
+  return new TextEncoder().encode(getRuntimeAuthSecret());
+}
 
 export const AUTH_COOKIE_NAME = "athlix_session";
 export const TOKEN_EXPIRY_SECONDS = 7 * 24 * 60 * 60; // 7 days
@@ -12,14 +27,14 @@ export async function signSessionToken(payload: AuthSessionPayload): Promise<str
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime(`${TOKEN_EXPIRY_SECONDS}s`)
-    .sign(SECRET_KEY);
+    .sign(getSecretKey());
 }
 
 export async function verifySessionToken(token: string): Promise<AuthSessionPayload | null> {
   try {
-    const { payload } = await jwtVerify(token, SECRET_KEY);
+    const { payload } = await jwtVerify(token, getSecretKey());
     return payload as unknown as AuthSessionPayload;
-  } catch (err) {
+  } catch {
     return null;
   }
 }

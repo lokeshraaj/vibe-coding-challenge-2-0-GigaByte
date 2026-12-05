@@ -26,6 +26,10 @@ function makeId(hex?: string) {
 function matchesFilter(doc: any, query: Record<string, any>): boolean {
   if (!query || Object.keys(query).length === 0) return true;
   for (const [key, cond] of Object.entries(query)) {
+    if (key === "$or" && Array.isArray(cond)) {
+      if (!cond.some((sub) => matchesFilter(doc, sub))) return false;
+      continue;
+    }
     if (key === "selectedPlayers.playerId") {
       const ids = (doc.selectedPlayers || []).map((sp: any) => sp.playerId.toString());
       if (cond && typeof cond === "object" && "$in" in cond) {
@@ -44,8 +48,12 @@ function matchesFilter(doc: any, query: Record<string, any>): boolean {
       if (!docVal || new Date(docVal).getTime() !== cond.getTime()) return false;
     } else if (cond && typeof cond === "object" && !Array.isArray(cond)) {
       if ("$in" in cond) {
-        const list = cond.$in.map((x: any) => x?.toString?.() ?? x);
-        if (!list.includes(docVal?.toString?.() ?? docVal)) return false;
+        const matched = cond.$in.some((x: any) =>
+          x instanceof RegExp
+            ? typeof docVal === "string" && x.test(docVal)
+            : (docVal?.toString?.() ?? docVal) === (x?.toString?.() ?? x)
+        );
+        if (!matched) return false;
       } else if ("$ne" in cond) {
         if ((docVal?.toString?.() ?? docVal) === (cond.$ne?.toString?.() ?? cond.$ne)) {
           return false;
@@ -73,13 +81,19 @@ function enforceUniqueTrialDatePlayerIndex(
   }
   const dateMs = new Date(trialDate).getTime();
   const candidateIds = new Set(selectedPlayers.map((sp) => sp.playerId.toString()));
+  const candidateKeys = new Set(
+    selectedPlayers.map((sp) => sp.athleteKey).filter(Boolean)
+  );
   for (const sq of store.trialSquads) {
     if (excludeId && sq._id.toString() === excludeId) continue;
     if (new Date(sq.trialDate).getTime() !== dateMs) continue;
     for (const sp of sq.selectedPlayers || []) {
-      if (candidateIds.has(sp.playerId.toString())) {
+      if (
+        candidateIds.has(sp.playerId.toString()) ||
+        (sp.athleteKey && candidateKeys.has(sp.athleteKey))
+      ) {
         const dupErr: any = new Error(
-          `E11000 duplicate key error collection: athlix.trialsquads index: trialDate_1_selectedPlayers.playerId_1`
+          `E11000 duplicate key error collection: athlix.trialsquads index: trialDate_1_selectedPlayers.athleteKey_1`
         );
         dupErr.code = 11000;
         throw dupErr;
@@ -140,6 +154,9 @@ vi.mock("@/modules/eligibility/eligibility-service", () => ({
 }));
 
 vi.mock("@/models", () => ({
+  resolveAthleteKey: (player: any) =>
+    player.athleteGroupId?.toString?.() ||
+    (player.userId ? `user:${player.userId.toString()}` : player._id.toString()),
   Academy: {
     findById: (id: any) =>
       makeChainableOne(() => store.academies.find((a) => a._id.toString() === id.toString()) || null),
@@ -616,7 +633,7 @@ describe("Trial Squad Backend & RBAC Integration Suite", () => {
         trialDate: "2026-12-05",
         playerIds: [pIds.c1.toString()],
       })
-    ).rejects.toThrow(/already belongs to a Cricket trial squad on 2026-12-05/i);
+    ).rejects.toThrow(/already participating in Cricket on 2026-12-05/i);
 
     // 3. Selecting Rahul on Dec 6 IS allowed
     const nextDay = await createTrialSquad({

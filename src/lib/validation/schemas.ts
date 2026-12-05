@@ -193,6 +193,8 @@ export const playerSchema = z.object({
   position: z.string().min(2, "Position is required"),
   coachId: z.string().min(1, "Coach is required"),
   enrollmentDate: z.string().refine((val) => !isNaN(Date.parse(val)), "Invalid enrollment date"),
+  existingPlayerId: z.string().min(1).optional(),
+  existingPlayerCode: z.string().min(1).optional(),
   photoUrl: z.string().url().optional().or(z.literal("")),
   contact: z
     .object({

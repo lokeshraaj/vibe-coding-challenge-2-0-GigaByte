@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { getRuntimeAuthSecret } from "./jwt";
 
 /**
  * Generates a cryptographically secure 6-digit numeric OTP.
@@ -12,7 +13,7 @@ export function generateSecureOtp(): string {
  * Never store plaintext OTPs in the database.
  */
 export function hashOtp(otp: string): string {
-  const salt = process.env.AUTH_SECRET || "athlix-otp-default-salt-key-2026";
+  const salt = process.env.AUTH_SECRET || getRuntimeAuthSecret();
   return crypto.createHmac("sha256", salt).update(otp.trim()).digest("hex");
 }
 

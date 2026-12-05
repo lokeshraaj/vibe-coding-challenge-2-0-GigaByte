@@ -5,6 +5,7 @@ export interface IPlayerDocument extends Document {
   academyId: mongoose.Types.ObjectId;
   coachId: mongoose.Types.ObjectId;
   userId?: mongoose.Types.ObjectId;
+  athleteGroupId?: mongoose.Types.ObjectId | null;
   playerCode: string;
   name: string;
   dateOfBirth: Date;
@@ -31,6 +32,7 @@ const PlayerSchema = new Schema<IPlayerDocument>(
     academyId: { type: Schema.Types.ObjectId, ref: "Academy", required: true },
     coachId: { type: Schema.Types.ObjectId, ref: "Coach", required: true },
     userId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    athleteGroupId: { type: Schema.Types.ObjectId, default: null },
     playerCode: { type: String, required: true, trim: true, uppercase: true },
     name: { type: String, required: true, trim: true },
     dateOfBirth: { type: Date, required: true },
@@ -67,9 +69,25 @@ const PlayerSchema = new Schema<IPlayerDocument>(
 );
 
 PlayerSchema.index({ academyId: 1, coachId: 1 });
+PlayerSchema.index({ academyId: 1, athleteGroupId: 1 });
+PlayerSchema.index({ academyId: 1, userId: 1 });
 PlayerSchema.index({ academyId: 1, playerCode: 1 }, { unique: true });
 PlayerSchema.index({ playerCode: 1 });
 PlayerSchema.index({ "contact.email": 1 });
+
+export function resolveAthleteKey(player: {
+  _id: mongoose.Types.ObjectId | string;
+  athleteGroupId?: mongoose.Types.ObjectId | string | null;
+  userId?: mongoose.Types.ObjectId | string | null;
+}): string {
+  if (player.athleteGroupId) {
+    return player.athleteGroupId.toString();
+  }
+  if (player.userId) {
+    return `user:${player.userId.toString()}`;
+  }
+  return player._id.toString();
+}
 
 export const Player: Model<IPlayerDocument> =
   mongoose.models.Player || mongoose.model<IPlayerDocument>("Player", PlayerSchema);
